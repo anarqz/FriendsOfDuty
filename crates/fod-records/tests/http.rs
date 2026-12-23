@@ -115,4 +115,34 @@ fn matches_count_when_the_players_agree_and_make_the_boards() {
     let (_, me) = get(&format!("{url}/v1/players/Ann"));
     assert_eq!((me["month_place"].as_u64(), me["month_points"].as_u64()), (Some(2), Some(13)));
     assert_eq!(get(&format!("{url}/v1/players/nobody")).0, 404);
+
+    // The same in the way every game on the network answers.
+    let (_, all) = get(&format!("{url}/v1/boards?top=1"));
+    let kills = &all["boards"][0];
+    assert_eq!((&kills["id"], &kills["periods"]), (&json!("kills"), &json!(["ever", "month"])));
+    assert_eq!((&kills["top"]["name"], &kills["top"]["value"]), (&json!("Bob"), &json!(21)));
+    assert!(get(&format!("{url}/v1/boards")).1["boards"][0]["top"].is_null());
+    for period in ["", "?period=ever&count=50", "?period=month&count=50"] {
+        let (status, b) = get(&format!("{url}/v1/boards/kills{period}"));
+        assert_eq!((status, &b["total"]), (200, &json!(2)), "{period}");
+        let ann = &b["lines"][1];
+        assert_eq!(
+            (&ann["place"], &ann["name"], &ann["value"], &ann["also"]),
+            (&json!(2), &json!("Ann"), &json!(13), &json!([6]))
+        );
+    }
+    assert_eq!(get(&format!("{url}/v1/boards/kills?period=last-month")).1, json!({"lines": [], "total": 0}));
+    let place =
+        |period: &str| json!({"board": "kills", "period": period, "place": 2, "of": 2, "value": 13, "also": [6]});
+    assert_eq!(get(&format!("{url}/v1/players/ANN")).1["places"], json!([place("ever"), place("month")]));
+    let code = |path: &str| {
+        let (status, v) = get(&format!("{url}/v1/boards/{path}"));
+        (status, v["error"]["code"].as_str().unwrap_or_default().to_string())
+    };
+    assert_eq!(code("kills?period=week"), (400, "PERIOD".into()));
+    assert_eq!(code("deaths"), (404, "NO_BOARD".into()));
+    assert_eq!(code("9"), (404, "NO_BOARD".into()));
+    let read = ureq::get(&format!("{url}/v1/boards/kills")).call().unwrap();
+    assert_eq!(read.header("access-control-allow-origin"), Some("*"));
+    assert_eq!(read.header("cache-control"), Some("max-age=60"));
 }

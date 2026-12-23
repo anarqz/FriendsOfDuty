@@ -60,8 +60,52 @@ pub struct Store {
     db: Connection,
 }
 
+/// A line of a board in the standard way: players with the same kills share a place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Standing {
+    pub place: u32,
+    pub name: String,
+    pub kills: u64,
+    pub deaths: u64,
+    pub at: u64,
+}
+
+/// What a board counts: the whole career, or what was gained from one second until another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Span {
+    Ever,
+    Gained(u64, u64),
+}
+
+impl Span {
+    /// `ever`, `month`, `last-month`, or a month by its name: `2026-12`.
+    pub fn read(period: &str, now: u64) -> Option<Span> {
+        let gained = |(from, to)| Some(Span::Gained(from, to));
+        match period {
+            "ever" => Some(Span::Ever),
+            "month" => gained(month(now, 0)),
+            "last-month" => gained(month(now, 1)),
+            _ => {
+                let (y, m) = period.split_once('-')?;
+                let digits = |t: &str, n: usize| t.len() == n && t.bytes().all(|b| b.is_ascii_digit());
+                let (y, m) = (digits(y, 4) && digits(m, 2)).then(|| (y.parse::<i64>(), m.parse::<i64>()))?;
+                let (y, m) = (y.ok()?, m.ok().filter(|m| (1..=12).contains(m))?);
+                let at = y * 12 + m - 1;
+                (y >= 1970).then_some(())?;
+                gained((month_start(at), month_start(at + 1)))
+            }
+        }
+    }
+}
+
 /// The first second of the month `back` months before the one of `now`, and of the month after it.
 pub fn month(now: u64, back: u32) -> (u64, u64) {
+    let at = month_of(now) - i64::from(back);
+    (month_start(at), month_start(at + 1))
+}
+
+/// The months from the year 0 to the one of `now`.
+fn month_of(now: u64) -> i64 {
     let days = now / 86_400;
     // Days to a date, from Howard Hinnant's algorithm.
     let z = days as i64 + 719_468;
@@ -72,19 +116,37 @@ pub fn month(now: u64, back: u32) -> (u64, u64) {
     let mp = (5 * doy + 2) / 153;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    let months = y * 12 + (m - 1) - i64::from(back);
-    let start = |months: i64| {
-        let (y, m) = (months.div_euclid(12), months.rem_euclid(12) + 1);
-        // A date to days, the same way back.
-        let y = if m <= 2 { y - 1 } else { y };
-        let era = y.div_euclid(400);
-        let yoe = y.rem_euclid(400);
-        let mp = if m > 2 { m - 3 } else { m + 9 };
-        let doy = (153 * mp + 2) / 5;
-        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-        ((era * 146_097 + doe - 719_468) * 86_400).max(0) as u64
-    };
-    (start(months), start(months + 1))
+    y * 12 + (m - 1)
+}
+
+/// The first second of that month.
+fn month_start(months: i64) -> u64 {
+    let (y, m) = (months.div_euclid(12), months.rem_euclid(12) + 1);
+    // A date to days, the same way back.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    ((era * 146_097 + doe - 719_468) * 86_400).max(0) as u64
+}
+
+/// The lines a span has, before they are put in order. ?1 the board, ?2 and ?3 the span.
+fn lines_of(span: Span) -> (&'static str, i64, i64) {
+    match span {
+        Span::Ever => {
+            let all = "SELECT key, name, kills, deaths, at FROM careers WHERE board = ?1 AND at >= ?2 AND at < ?3";
+            (all, 0, i64::MAX)
+        }
+        Span::Gained(from, to) => (
+            "SELECT g.key AS key, c.name AS name, SUM(g.kills) AS kills, SUM(g.deaths) AS deaths, MAX(g.at) AS at
+             FROM gains g JOIN careers c ON c.board = g.board AND c.key = g.key
+             WHERE g.board = ?1 AND g.at >= ?2 AND g.at < ?3 GROUP BY g.key HAVING SUM(g.kills) > 0",
+            from as i64,
+            to as i64,
+        ),
+    }
 }
 
 impl Store {
@@ -163,6 +225,33 @@ impl Store {
              WHERE key = ?2",
         )?;
         names.iter().map(|n| q.query_row(params![board, n.to_lowercase()], row).optional()).collect()
+    }
+
+    /// `count` lines from the `first` on (1 is the best), and how many there are.
+    pub fn standings(&self, board: u32, span: Span, first: u32, count: u32) -> Result<(Vec<Standing>, u32)> {
+        let (lines, from, to) = lines_of(span);
+        let total = format!("SELECT COUNT(*) FROM ({lines})");
+        let total = self.db.prepare_cached(&total)?.query_row(params![board, from, to], |r| r.get(0))?;
+        let mut q = self.db.prepare_cached(&format!(
+            "SELECT place, name, kills, deaths, at FROM (
+                SELECT ROW_NUMBER() OVER (ORDER BY kills DESC, deaths, at, key) AS n,
+                       RANK() OVER (ORDER BY kills DESC) AS place, name, kills, deaths, at FROM ({lines}))
+             WHERE n >= ?4 ORDER BY n LIMIT ?5"
+        ))?;
+        let some = q.query_map(params![board, from, to, first, count], standing)?.collect::<Result<_>>()?;
+        Ok((some, total))
+    }
+
+    /// A player's line, and how many there are. None: they have none there.
+    pub fn standing(&self, board: u32, span: Span, name: &str) -> Result<Option<(Standing, u32)>> {
+        let (lines, from, to) = lines_of(span);
+        let mut q = self.db.prepare_cached(&format!(
+            "SELECT place, name, kills, deaths, at, total FROM (
+                SELECT RANK() OVER (ORDER BY kills DESC) AS place, COUNT(*) OVER () AS total, key, name, kills, deaths, at
+                FROM ({lines})) WHERE key = ?4"
+        ))?;
+        let its = |r: &rusqlite::Row| Ok((standing(r)?, r.get(5)?));
+        q.query_row(params![board, from, to, name.to_lowercase()], its).optional()
     }
 
     /// The kills gained in a month (`back` months before the one of `now`), best first.
@@ -245,6 +334,10 @@ fn row(r: &rusqlite::Row) -> Result<Row> {
     Ok(Row { place: r.get(0)?, rank: r.get(1)?, name: r.get(2)?, kills: r.get(3)?, deaths: r.get(4)?, at: r.get(5)? })
 }
 
+fn standing(r: &rusqlite::Row) -> Result<Standing> {
+    Ok(Standing { place: r.get(0)?, name: r.get(1)?, kills: r.get(2)?, deaths: r.get(3)?, at: r.get(4)? })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,6 +353,44 @@ mod tests {
         assert_eq!(month(NOW, 1).0, 1_793_491_200);
         assert_eq!(month(NOW, 11).0, 1_767_225_600);
         assert_eq!(month(0, 0), (0, 2_678_400));
+    }
+
+    #[test]
+    fn spans_are_read_by_name() {
+        let read = |p: &str| Span::read(p, NOW);
+        assert_eq!(read("ever"), Some(Span::Ever));
+        assert_eq!(read("month"), Some(Span::Gained(1_796_083_200, 1_798_761_600)));
+        assert_eq!(read("2026-12"), read("month"));
+        assert_eq!(read("2026-11"), read("last-month"));
+        assert_eq!(read("1970-01"), Some(Span::Gained(0, 2_678_400)));
+        for wrong in ["", "week", "2026-13", "2026-00", "2026-1", "+026-12", "1969-12", "2026-w48", "12-2026"] {
+            assert_eq!(read(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn standings_share_places() {
+        let mut s = Store::in_memory().unwrap();
+        s.add(0, "Old", 50, 1, month(NOW, 1).0).unwrap();
+        for (name, kills, deaths) in [("Ann", 10, 4), ("Bob", 30, 9), ("Cid", 10, 2), ("Dee", 0, 3)] {
+            s.add(0, name, kills, deaths, NOW).unwrap();
+        }
+        let of = |span, first, count| {
+            let (lines, total) = s.standings(0, span, first, count).unwrap();
+            (lines.into_iter().map(|l| (l.place, l.name, l.kills, l.deaths)).collect::<Vec<_>>(), total)
+        };
+        let line = |place, name: &str, kills, deaths| (place, name.to_string(), kills, deaths);
+        let ever = vec![line(1, "Old", 50, 1), line(2, "Bob", 30, 9), line(3, "Cid", 10, 2), line(3, "Ann", 10, 4)];
+        assert_eq!(of(Span::Ever, 1, 4), (ever, 5));
+        // Nobody is on a month's board for deaths alone.
+        let now = Span::read("month", NOW).unwrap();
+        assert_eq!(of(now, 2, 10), (vec![line(2, "Cid", 10, 2), line(2, "Ann", 10, 4)], 3));
+        assert_eq!(of(now, 9, 10), (vec![], 3));
+        assert_eq!(of(Span::read("last-month", NOW).unwrap(), 1, 10), (vec![line(1, "Old", 50, 1)], 1));
+        let (ann, total) = s.standing(0, now, "ANN").unwrap().unwrap();
+        assert_eq!((ann.place, ann.kills, ann.at, total), (2, 10, NOW, 3));
+        assert_eq!(s.standing(0, now, "old").unwrap(), None);
+        assert_eq!(s.standing(0, Span::Ever, "nobody").unwrap(), None);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! Adapted from Overbright's `ob-records` (GPL-3.0-or-later).
 
 use crate::matches::{self, Board, Line, Matches, Refusal, Verdict};
-use crate::store::{MOST_GAINED, Row, Store};
+use crate::store::{MOST_GAINED, Row, Span, Standing, Store};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -26,6 +26,9 @@ const BURST: f64 = 10.0;
 const REFILL: Duration = Duration::from_secs(6);
 /// The boards there are: 0 is the game's own.
 const BOARDS: u32 = 4;
+/// The game's own board by the name it has in the standard questions (see [`boards`]), and what it is kept for.
+const KILLS: &str = "kills";
+const PERIODS: [&str; 2] = ["ever", "month"];
 /// The most rows or names asked at once.
 const MOST_ROWS: u32 = 100;
 /// How often matches are looked at, to decide those whose time has come.
@@ -126,6 +129,7 @@ impl App {
             .route("/v1/matches", post(report))
             .route("/v1/matches/{id}", get(verdict))
             .route("/v1/players/{name}", get(player))
+            .route("/v1/boards", get(boards))
             .route("/v1/boards/month", get(month))
             .route("/v1/boards/{board}", get(range))
             .route("/v1/boards/{board}/players", get(players))
@@ -297,13 +301,51 @@ fn rows(rows: Vec<Option<Row>>, total: u32) -> Response {
     Json(json!({"rows": rows, "total": total})).into_response()
 }
 
-/// `?first=1&count=10`.
+/// An answer anybody may read, a web page too, and that may be a minute old.
+fn open(v: serde_json::Value) -> Response {
+    ([(header::CACHE_CONTROL, "max-age=60"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], Json(v)).into_response()
+}
+
+fn line(l: &Standing) -> serde_json::Value {
+    json!({"place": l.place, "name": l.name, "value": l.kills, "also": [l.deaths], "at": l.at})
+}
+
+/// The leaderboards, in the way that every game on the network can be asked: `docs/records.md` of the Infinity SDK.
+/// `?top=1`: with the first line of each.
+async fn boards(State(app): State<Arc<App>>, Query(q): Query<HashMap<String, String>>) -> Result<Response, No> {
+    let mut b = json!({"id": KILLS, "title": "Kills", "periods": PERIODS,
+        "columns": [{"title": "Kills"}, {"title": "Deaths"}]});
+    if q.get("top").is_some_and(|v| v == "1") {
+        let (first, _) = with_store(app, |s| s.standings(0, Span::Ever, 1, 1)).await?;
+        if let Some(l) = first.first() {
+            b["top"] = line(l);
+        }
+    }
+    Ok(open(json!({"boards": [b]})))
+}
+
+/// `?period=month&first=1&count=50`: the lines of the board [`KILLS`].
+async fn lines(app: Arc<App>, q: &HashMap<String, String>) -> Result<Response, No> {
+    if q.contains_key("around") {
+        return Err(No(StatusCode::NOT_FOUND, "NOT_HERE"));
+    }
+    let period = q.get("period").map_or(PERIODS[0], String::as_str);
+    let span = Span::read(period, unix()).ok_or(No(StatusCode::BAD_REQUEST, "PERIOD"))?;
+    let (first, count) = (number(q, "first", 1).max(1), number(q, "count", 10).clamp(1, MOST_ROWS));
+    let (list, total) = with_store(app, move |s| s.standings(0, span, first, count)).await?;
+    Ok(open(json!({"lines": list.iter().map(line).collect::<Vec<_>>(), "total": total})))
+}
+
+/// A board by its number, as the game asks: `?first=1&count=10`. Or [`KILLS`], in the standard way.
 async fn range(
     State(app): State<Arc<App>>,
-    Path(n): Path<u32>,
+    Path(n): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Response, No> {
-    let b = board(n)?;
+    if n == KILLS {
+        return lines(app, &q).await;
+    }
+    let b = board(n.parse().unwrap_or(BOARDS))?;
     let (first, count) = (number(&q, "first", 1).max(1), number(&q, "count", 10).clamp(1, MOST_ROWS));
     let (list, total) = with_store(app, move |s| Ok((s.range(b, first, count)?, s.total(b)?))).await?;
     Ok(rows(list.into_iter().map(Some).collect(), total))
@@ -336,6 +378,20 @@ async fn player(State(app): State<Arc<App>>, Path(name): Path<String>) -> Result
     if name.is_empty() || name.len() > 32 {
         return Err(No(StatusCode::NOT_FOUND, "NO_PLAYER"));
     }
-    let p = with_store(app, move |s| s.player(0, &name, unix())).await?;
-    p.map(|p| Json(p).into_response()).ok_or(No(StatusCode::NOT_FOUND, "NO_PLAYER"))
+    let p = with_store(app, move |s| {
+        let Some(mut p) = s.player(0, &name, unix())? else { return Ok(None) };
+        // The same in the standard way: where they stand on each board.
+        let mut places = Vec::new();
+        for period in PERIODS {
+            let Some(span) = Span::read(period, unix()) else { continue };
+            if let Some((l, of)) = s.standing(0, span, &name)? {
+                let (value, also) = (l.kills, [l.deaths]);
+                places.push(json!({"board": KILLS, "period": period, "place": l.place, "of": of,
+                    "value": value, "also": also}));
+            }
+        }
+        p["places"] = json!(places);
+        Ok(Some(p))
+    });
+    p.await?.map(open).ok_or(No(StatusCode::NOT_FOUND, "NO_PLAYER"))
 }
