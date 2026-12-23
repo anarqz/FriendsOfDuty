@@ -11,7 +11,8 @@ with the owner's go. How the game uses them is in [mods/infinity/README.md](../.
 3. **The records server**: `fod-records-linux-x64` from the release, checked against its `SHA256SUMS` (built on Ubuntu
    24.04: glibc 2.39 or later), or `cargo build --release -p fod-records`. Install it as `/usr/local/bin/fod-records`
    with `fod-records.service` (a `friendsofduty` user, `/var/lib/friendsofduty`), and put a TLS proxy for
-   `friendsofduty.infinitymp.dev` in front of `127.0.0.1:7310`. It needs nothing else: no UDP, since players meet
+   `friendsofduty.infinitymp.dev` in front of `127.0.0.1:7310`. The proxy has to send `X-Forwarded-For`, as Caddy does
+   by itself: without it nobody who reads without end is stopped, and the log says so. It needs nothing else: no UDP, since players meet
    through Beholder. Back it up with `fod-records backup <file> --db /var/lib/friendsofduty/records.db`, also while it
    runs; `export <gamertag>` and `delete <gamertag>` answer a player who asks. Until it is up, ranked matches play as
    always, and the game's Leaderboards menu says it cannot reach them.

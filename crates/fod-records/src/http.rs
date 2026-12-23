@@ -109,8 +109,12 @@ impl App {
         let now = Instant::now();
         let grown = |(left, at): (f64, Instant)| (left + (now - at).as_secs_f64() / every.as_secs_f64()).min(most);
         if b.len() > 10_000 {
-            // By then everybody has all of it back.
+            // By then everybody has all of it back. When there are still so many they all begin anew, or each question
+            // would look through them.
             b.retain(|_, v| now - v.1 < Duration::from_secs(60));
+            if b.len() > 5_000 {
+                b.clear();
+            }
         }
         let left = b.get(who).map_or(most, |v| grown(*v));
         b.insert(who.into(), (left - if left >= 1.0 { 1.0 } else { 0.0 }, now));
@@ -170,8 +174,12 @@ async fn read(
     asked: Request,
     next: Next,
 ) -> Response {
+    static UNSAID: std::sync::Once = std::sync::Once::new();
     // A gamertag has no colon.
     let who = network(from.ip(), asked.headers()).map(|who| format!("from:{who}"));
+    if who.is_none() {
+        UNSAID.call_once(|| log::warn!("the TLS proxy sends no X-Forwarded-For: who reads without end is not stopped"));
+    }
     let mut r = if who.is_none_or(|who| app.allowed(READS, &who)) {
         next.run(asked).await
     } else {
