@@ -122,7 +122,7 @@ fn matches_count_when_the_players_agree_and_make_the_boards() {
     assert_eq!((&kills["id"], &kills["periods"]), (&json!("kills"), &json!(["ever", "month"])));
     assert_eq!((&kills["top"]["name"], &kills["top"]["value"]), (&json!("Bob"), &json!(21)));
     assert!(get(&format!("{url}/v1/boards")).1["boards"][0]["top"].is_null());
-    for period in ["", "?period=ever&count=50", "?period=month&count=50"] {
+    for period in ["", "?period=", "?period=ever&count=50", "?period=month&count=50"] {
         let (status, b) = get(&format!("{url}/v1/boards/kills{period}"));
         assert_eq!((status, &b["total"]), (200, &json!(2)), "{period}");
         let ann = &b["lines"][1];
@@ -144,5 +144,26 @@ fn matches_count_when_the_players_agree_and_make_the_boards() {
     assert_eq!(code("9"), (404, "NO_BOARD".into()));
     let read = ureq::get(&format!("{url}/v1/boards/kills")).call().unwrap();
     assert_eq!(read.header("access-control-allow-origin"), Some("*"));
-    assert_eq!(read.header("cache-control"), Some("max-age=60"));
+    assert_eq!(read.header("cache-control"), Some("public, max-age=60"));
+    let Err(ureq::Error::Status(404, no)) = ureq::get(&format!("{url}/v1/boards/deaths")).call() else { panic!() };
+    assert_eq!(no.header("access-control-allow-origin"), Some("*"), "a web page may read why not");
+}
+
+#[test]
+fn one_who_reads_without_end_waits_and_others_do_not() {
+    let (url, _) = start();
+    let boards = format!("{url}/v1/boards");
+    // As the proxy says it: what they claim themselves comes first, and a household is one however many addresses it has.
+    let from = |who: &str| match ureq::get(&boards).set("X-Forwarded-For", who).call() {
+        Err(ureq::Error::Status(429, r)) => {
+            assert_eq!(r.header("retry-after"), Some("1"));
+            429
+        }
+        r => answer(r).0,
+    };
+    let all: Vec<u16> = (0..70).map(|n| from(&format!("198.51.100.{n}, 2001:db8:1:2::{n:x}"))).collect();
+    assert_eq!((all[0], all[59], all[69]), (200, 200, 429));
+    assert_eq!(from("2001:db8:1:3::1"), 200);
+    // A proxy that does not say who asks: nobody waits for the others.
+    assert!((0..70).all(|_| get(&boards).0 == 200));
 }

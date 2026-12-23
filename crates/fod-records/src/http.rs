@@ -4,8 +4,9 @@
 
 use crate::matches::{self, Board, Line, Matches, Refusal, Verdict};
 use crate::store::{MOST_GAINED, Row, Span, Standing, Store};
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -14,16 +15,20 @@ use fod_infinity::token::Keyring;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const KEYS_EVERY: Duration = Duration::from_secs(1800);
 /// The least time between two fetches of the keys.
 const KEYS_GAP: Duration = Duration::from_secs(30);
-/// Records a player may send at once, and how long one takes to come back.
-const BURST: f64 = 10.0;
-const REFILL: Duration = Duration::from_secs(6);
+/// How much may come at once, and how long one takes to come back.
+#[derive(Clone, Copy)]
+struct Limit(f64, Duration);
+/// The records a player sends.
+const RESULTS: Limit = Limit(10.0, Duration::from_secs(6));
+/// What one address reads.
+const READS: Limit = Limit(60.0, Duration::from_secs(1));
 /// The boards there are: 0 is the game's own.
 const BOARDS: u32 = 4;
 /// The game's own board by the name it has in the standard questions (see [`boards`]), and what it is kept for.
@@ -99,14 +104,15 @@ impl App {
         });
     }
 
-    fn allowed(&self, who: &str) -> bool {
+    fn allowed(&self, Limit(most, every): Limit, who: &str) -> bool {
         let mut b = lock(&self.buckets);
         let now = Instant::now();
-        let grown = |(left, at): (f64, Instant)| (left + (now - at).as_secs_f64() / REFILL.as_secs_f64()).min(BURST);
+        let grown = |(left, at): (f64, Instant)| (left + (now - at).as_secs_f64() / every.as_secs_f64()).min(most);
         if b.len() > 10_000 {
-            b.retain(|_, v| grown(*v) < BURST);
+            // By then everybody has all of it back.
+            b.retain(|_, v| now - v.1 < Duration::from_secs(60));
         }
-        let left = b.get(who).map_or(BURST, |v| grown(*v));
+        let left = b.get(who).map_or(most, |v| grown(*v));
         b.insert(who.into(), (left - if left >= 1.0 { 1.0 } else { 0.0 }, now));
         left >= 1.0
     }
@@ -125,17 +131,54 @@ impl App {
     }
 
     pub fn router(self: Arc<App>) -> Router {
-        Router::new()
-            .route("/v1/matches", post(report))
-            .route("/v1/matches/{id}", get(verdict))
+        let everybody_s = Router::new()
             .route("/v1/players/{name}", get(player))
             .route("/v1/boards", get(boards))
             .route("/v1/boards/month", get(month))
             .route("/v1/boards/{board}", get(range))
             .route("/v1/boards/{board}/players", get(players))
+            .layer(from_fn_with_state(self.clone(), read));
+        Router::new()
+            .merge(everybody_s)
+            .route("/v1/matches", post(report))
+            .route("/v1/matches/{id}", get(verdict))
             .route("/v1/health", get(|| async { Json(json!({"ok": true, "version": env!("CARGO_PKG_VERSION")})) }))
             .with_state(self)
     }
+}
+
+/// Where somebody asks from, as far as one household goes. None: that cannot be told. The operator's TLS proxy, on this
+/// machine or beside it, puts the address it sees at the end of what they claim.
+fn network(from: IpAddr, h: &HeaderMap) -> Option<String> {
+    let near = |ip: IpAddr| match ip.to_canonical() {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
+    };
+    let said =
+        || h.get_all("X-Forwarded-For").iter().next_back()?.to_str().ok()?.rsplit(',').next()?.trim().parse().ok();
+    let ip: IpAddr = if near(from) { said()? } else { from };
+    Some(match ip.to_canonical() {
+        IpAddr::V6(v6) => format!("{:x?}", &v6.segments()[..4]),
+        v4 => v4.to_string(),
+    })
+}
+
+/// What everybody may ask, a web page too: not without end.
+async fn read(
+    State(app): State<Arc<App>>,
+    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    asked: Request,
+    next: Next,
+) -> Response {
+    // A gamertag has no colon.
+    let who = network(from.ip(), asked.headers()).map(|who| format!("from:{who}"));
+    let mut r = if who.is_none_or(|who| app.allowed(READS, &who)) {
+        next.run(asked).await
+    } else {
+        ([(header::RETRY_AFTER, "1")], No(StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED")).into_response()
+    };
+    r.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    r
 }
 
 /// Serves `app` on `l` until `stop`. Blocks.
@@ -251,7 +294,7 @@ fn answer(v: &Verdict) -> Response {
 /// sender's own line must be on it.
 async fn report(State(app): State<Arc<App>>, head: HeaderMap, body: axum::body::Bytes) -> Result<Response, No> {
     let who = app.who(&head)?;
-    if !app.allowed(&who.to_lowercase()) {
+    if !app.allowed(RESULTS, &who.to_lowercase()) {
         let wait = [(header::RETRY_AFTER, "10")];
         return Ok((wait, No(StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED")).into_response());
     }
@@ -301,9 +344,9 @@ fn rows(rows: Vec<Option<Row>>, total: u32) -> Response {
     Json(json!({"rows": rows, "total": total})).into_response()
 }
 
-/// An answer anybody may read, a web page too, and that may be a minute old.
+/// An answer that may be a minute old.
 fn open(v: serde_json::Value) -> Response {
-    ([(header::CACHE_CONTROL, "max-age=60"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], Json(v)).into_response()
+    ([(header::CACHE_CONTROL, "public, max-age=60")], Json(v)).into_response()
 }
 
 fn line(l: &Standing) -> serde_json::Value {
@@ -329,7 +372,7 @@ async fn lines(app: Arc<App>, q: &HashMap<String, String>) -> Result<Response, N
     if q.contains_key("around") {
         return Err(No(StatusCode::NOT_FOUND, "NOT_HERE"));
     }
-    let period = q.get("period").map_or(PERIODS[0], String::as_str);
+    let period = q.get("period").map(String::as_str).filter(|p| !p.is_empty()).unwrap_or(PERIODS[0]);
     let span = Span::read(period, unix()).ok_or(No(StatusCode::BAD_REQUEST, "PERIOD"))?;
     let (first, count) = (number(q, "first", 1).max(1), number(q, "count", 10).clamp(1, MOST_ROWS));
     let (list, total) = with_store(app, move |s| s.standings(0, span, first, count)).await?;
