@@ -11,7 +11,8 @@ description = "Friends of Duty's leaderboards on the Infinity network: each play
 workspace = true
 
 [dependencies]
-fod-infinity = { path = "../../mods/infinity" }
+# Who the players are: the Infinity SDK's part for servers (MIT).
+infinity = { git = "https://github.com/InfinityMP/infinity-sdk", rev = "010776530639cff92054ad651bb4f305c12b19a4" }
 serde.workspace = true
 serde_json.workspace = true
 log = "0.4"
@@ -23,5 +24,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 rusqlite = { version = "0.37", default-features = false, features = ["bundled"] }
 
 [dev-dependencies]
-fod-infinity = { path = "../../mods/infinity", features = ["issuer"] }
+# Passes as the Identity service signs them, for made-up players.
+base64 = "0.22"
+ed25519-dalek = "2"
+tempfile.workspace = true
 ureq = { version = "2", default-features = false, features = ["json"] }

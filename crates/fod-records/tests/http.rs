@@ -1,71 +1,74 @@
-//! The server over HTTP, with tokens as the Identity Provider signs them.
+//! The server over HTTP, with passes as the Identity service signs them.
 
-use fod_infinity::token::test_issuer::Issuer;
+mod common;
+
+use common::{Identity, answer, decided, get, get_as, post};
 use fod_records::{App, http::unix, store::Store};
-use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use serde_json::json;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
-const ISSUER: &str = "https://id.test.invalid";
-
-fn start() -> (String, Issuer) {
-    let issuer = Issuer::new(ISSUER, 3);
+fn start(up: bool) -> (String, Identity, tempfile::TempDir) {
+    let (network, dir) = (Identity::start(up), tempfile::tempdir().unwrap());
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
-    let app = App::new(Store::in_memory().unwrap(), &url, ISSUER);
-    app.take_keys(&issuer.keys()).unwrap();
+    let app = App::new(Store::in_memory().unwrap(), &url, &network.url, dir.path().join("records.key")).unwrap();
     std::thread::spawn(move || fod_records::serve(app, l, std::future::pending()));
-    (url, issuer)
+    (url, network, dir)
 }
 
-fn answer(r: Result<ureq::Response, ureq::Error>) -> (u16, Value) {
-    match r {
-        Ok(r) => (r.status(), r.into_json().unwrap()),
-        Err(ureq::Error::Status(s, r)) => (s, r.into_json().unwrap_or_default()),
-        Err(e) => panic!("{e}"),
-    }
-}
-
-fn get(url: &str) -> (u16, Value) {
-    answer(ureq::get(url).call())
-}
-
-fn get_as(url: &str, token: &str) -> (u16, Value) {
-    answer(ureq::get(url).set("Authorization", &format!("Bearer {token}")).call())
-}
-
-fn post(url: &str, token: &str, body: Value) -> (u16, Value) {
-    answer(ureq::post(url).set("Authorization", &format!("Bearer {token}")).send_json(body))
-}
-
-/// What became of the line of the token's player, once the match is decided.
-fn decided(url: &str, token: &str, id: &str) -> Value {
-    let since = Instant::now();
-    loop {
-        let (status, v) = get_as(&format!("{url}/v1/matches/{id}"), token);
-        assert_eq!(status, 200, "{v}");
-        if v["state"] != "waiting" || since.elapsed() > Duration::from_secs(10) {
-            return v;
-        }
-        std::thread::sleep(Duration::from_millis(100));
+#[test]
+fn a_pass_is_for_this_server_and_this_game() {
+    let (url, network, _dir) = start(true);
+    let code = |pass: &str| get_as(&format!("{url}/v1/matches/{}", "0".repeat(32)), pass).1["error"]["code"].clone();
+    // The released games' passes name no game.
+    assert_eq!(code(&network.pass("Ann", &url, None)), "NO_MATCH");
+    assert_eq!(code(&network.pass("Ann", &url, Some("friendsofduty"))), "NO_MATCH");
+    for (why, bad) in [
+        ("another game's", network.pass("Ann", &url, Some("othergame"))),
+        ("another server's", network.pass("Ann", "https://elsewhere.invalid", None)),
+        ("out of date", network.pass_at("Ann", &url, None, unix() - 1000)),
+        ("not a gamertag", network.pass("A nn", &url, None)),
+        ("another network's", Identity::start(true).pass("Ann", &url, None)),
+        ("nonsense", "nplnid1.e30.x".into()),
+    ] {
+        assert_eq!(code(&bad), "TOKEN_INVALID", "{why}");
     }
 }
 
 #[test]
+fn a_player_waits_for_the_networks_keys_and_not_for_ever() {
+    let (url, network, _dir) = start(false);
+    let ask = || get_as(&format!("{url}/v1/matches/{}", "0".repeat(32)), &network.pass("Ann", &url, None));
+    let (status, v) = ask();
+    assert_eq!((status, &v["error"]["code"]), (503, &json!("NO_KEYS")));
+    // The boards need nobody's word.
+    assert_eq!(get(&format!("{url}/v1/boards/0")).0, 200);
+    let up = network.up.clone();
+    let later = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        up.store(true, Ordering::SeqCst);
+    });
+    let known = (0..5).map(|_| ask()).any(|(status, v)| status == 404 && v["error"]["code"] == "NO_MATCH");
+    later.join().unwrap();
+    assert!(known);
+}
+#[test]
 fn matches_count_when_the_players_agree_and_make_the_boards() {
-    let (url, issuer) = start();
+    let (url, network, _dir) = start(true);
     let matches = format!("{url}/v1/matches");
     // Ids as the host's game makes them: 32 hexadecimal digits.
     let (first, other) = ("ab".repeat(16), "cd".repeat(16));
     let (first, other) = (first.as_str(), other.as_str());
-    let (ann, bob) = (issuer.sign("Ann", &url, unix()), issuer.sign("Bob", &url, unix()));
+    let (ann, bob) = (network.pass("Ann", &url, None), network.pass("Bob", &url, None));
     let lines = json!([{"name": "Ann", "kills": 12, "deaths": 5}, {"name": "Bob", "kills": 20, "deaths": 2}]);
     let report = json!({"match": first, "board": 0, "lines": lines});
     assert_eq!(post(&matches, &ann, report.clone()), (200, json!({"state": "waiting"})));
     // A token for another server, or none, is not taken; nor a report its sender is not on, nor nonsense.
-    let elsewhere = issuer.sign("Cid", "https://elsewhere.invalid", unix());
+    let elsewhere = network.pass("Cid", "https://elsewhere.invalid", None);
     assert_eq!(post(&matches, &elsewhere, report.clone()).0, 401);
     assert_eq!(post(&matches, "", report.clone()).0, 401);
-    let cid = issuer.sign("Cid", &url, unix());
+    let cid = network.pass("Cid", &url, None);
     assert_eq!(post(&matches, &cid, report.clone()).1["error"]["code"], "NOT_IN_MATCH");
     let wrong = [
         (json!({"match": "nope", "lines": lines}), "MATCH"),
@@ -151,7 +154,7 @@ fn matches_count_when_the_players_agree_and_make_the_boards() {
 
 #[test]
 fn one_who_reads_without_end_waits_and_others_do_not() {
-    let (url, _) = start();
+    let (url, _network, _dir) = start(true);
     let boards = format!("{url}/v1/boards");
     // As the proxy says it: what they claim themselves comes first, and a household is one however many addresses it has.
     let from = |who: &str| match ureq::get(&boards).set("X-Forwarded-For", who).call() {

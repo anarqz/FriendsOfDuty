@@ -12,10 +12,12 @@ with the owner's go. How the game uses them is in [mods/infinity/README.md](../.
    24.04: glibc 2.39 or later), or `cargo build --release -p fod-records`. Install it as `/usr/local/bin/fod-records`
    with `fod-records.service` (a `friendsofduty` user, `/var/lib/friendsofduty`), and put a TLS proxy for
    `friendsofduty.infinitymp.dev` in front of `127.0.0.1:7310`. The proxy has to send `X-Forwarded-For`, as Caddy does
-   by itself: without it nobody who reads without end is stopped, and the log says so. It needs nothing else: no UDP, since players meet
-   through Beholder. Back it up with `fod-records backup <file> --db /var/lib/friendsofduty/records.db`, also while it
-   runs; `export <gamertag>` and `delete <gamertag>` answer a player who asks. Until it is up, ranked matches play as
-   always, and the game's Leaderboards menu says it cannot reach them.
+   by itself: without it nobody who reads without end is stopped, and the log says so. It needs nothing else: no UDP,
+   since players meet through Beholder, and no secret of the app's, since it is in no list. Beside the database it keeps
+   `records.key`, a key of its own, and `records.key.network`, the network's public keys, so that it also starts while the
+   network is down: neither has to be backed up. Back the database up with `fod-records backup <file> --db
+   /var/lib/friendsofduty/records.db`, also while it runs; `export <gamertag>` and `delete <gamertag>` answer a player who
+   asks. Until it is up, ranked matches play as always, and the game's Leaderboards menu says it cannot reach them.
 4. **Privacy**: `privacy.md` is a draft for the network's privacy text. The owner approves it before records are kept.
 5. **A release** of this repository, made on GitHub by its tag (`.github/workflows/release.yml`): the Launcher installs
    `friends-of-duty-windows-x64.zip` or `friends-of-duty-linux-x64.zip`, with their size and SHA-256 from the release's

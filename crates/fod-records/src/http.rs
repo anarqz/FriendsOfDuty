@@ -1,4 +1,7 @@
-//! The requests, their tokens and their limits.
+//! The requests, their passes and their limits.
+//!
+//! Who a pass belongs to is the Infinity SDK's to say: it has the network's public keys, fetches them when it is due, and
+//! keeps them beside the database, so that this server also starts while the network is down.
 //!
 //! Adapted from Overbright's `ob-records` (GPL-3.0-or-later).
 
@@ -10,18 +13,21 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use fod_infinity::http::{Http, Method, QUICK};
-use fod_infinity::token::Keyring;
+use infinity::code;
+use infinity::server::{Config, Server};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const KEYS_EVERY: Duration = Duration::from_secs(1800);
-/// The least time between two fetches of the keys.
-const KEYS_GAP: Duration = Duration::from_secs(30);
+/// The game, as Infinity knows it: a pass that names another one is not taken.
+pub const GAME: &str = "friendsofduty";
+/// How long a request waits for the network's keys, when its pass names one that is not here yet, and how often it looks.
+const KEYS_WAIT: Duration = Duration::from_secs(6);
+const KEYS_LOOK: Duration = Duration::from_millis(100);
 /// How much may come at once, and how long one takes to come back.
 #[derive(Clone, Copy)]
 struct Limit(f64, Duration);
@@ -45,9 +51,7 @@ pub fn unix() -> u64 {
 
 pub struct App {
     store: Mutex<Store>,
-    keys: Keyring,
-    /// This server's public address: what the tokens are for.
-    url: String,
+    network: Server,
     buckets: Mutex<HashMap<String, (f64, Instant)>>,
     matches: Mutex<Matches>,
 }
@@ -71,39 +75,28 @@ impl From<rusqlite::Error> for No {
     }
 }
 
+/// What a gamertag may be, which is also what the game takes as a name.
+pub fn name_ok(n: &str) -> bool {
+    (3..=16).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 impl App {
-    pub fn new(store: Store, url: &str, identity: &str) -> Arc<App> {
-        Arc::new(App {
-            store: Mutex::new(store),
-            keys: Keyring::new(identity),
-            url: url.trim().trim_end_matches('/').into(),
-            buckets: Mutex::default(),
-            matches: Mutex::default(),
-        })
+    /// `url` is this server's public address, which players' passes are made out to. `keys` is where the SDK keeps this
+    /// server's own key, which nobody has to know: it is in no list and has no secret of the app's. The network's public
+    /// keys are kept beside it.
+    pub fn new(store: Store, url: &str, identity: &str, keys: PathBuf) -> Result<Arc<App>, String> {
+        let network = Server::open(Config {
+            game: GAME.into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            address: url.into(),
+            key_file: keys,
+            identity: identity.into(),
+            log: infinity::Log::new(|line| log::info!("{line}")),
+            ..Config::default()
+        })?;
+        let (buckets, matches) = (Mutex::default(), Mutex::default());
+        Ok(Arc::new(App { store: Mutex::new(store), network, buckets, matches }))
     }
-
-    /// The Identity Provider's keys, as it gives them: for tests.
-    pub fn take_keys(&self, answer: &serde_json::Value) -> Result<(), String> {
-        self.keys.fill(answer)
-    }
-
-    /// Keeps the Identity Provider's keys fresh, on a thread of its own.
-    pub fn watch_keys(self: &Arc<App>, identity: &str) {
-        let (app, url) = (Arc::downgrade(self), format!("{}/identity/v1/keys", identity.trim_end_matches('/')));
-        std::thread::spawn(move || {
-            let http = Http::default();
-            while let Some(app) = app.upgrade() {
-                let r = http.send(Method::Get, &url, &[], None, QUICK);
-                let r = r.and_then(|r| if r.ok() { app.keys.fill(&r.body) } else { Err(r.code()) });
-                if let Err(e) = &r {
-                    log::warn!("the Identity Provider's keys: {e}");
-                }
-                drop(app);
-                std::thread::sleep(if r.is_ok() { KEYS_EVERY } else { KEYS_GAP });
-            }
-        });
-    }
-
     fn allowed(&self, Limit(most, every): Limit, who: &str) -> bool {
         let mut b = lock(&self.buckets);
         let now = Instant::now();
@@ -121,19 +114,24 @@ impl App {
         left >= 1.0
     }
 
-    /// The player a request's token names.
-    fn who(&self, h: &HeaderMap) -> Result<String, No> {
-        let token = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
-        let token = token.ok_or(No(StatusCode::UNAUTHORIZED, "TOKEN_REQUIRED"))?;
-        match self.keys.check(token, &self.url, unix()) {
-            Ok(p) => Ok(p.name),
-            Err(why) => {
-                log::info!("token refused: {why:?}");
-                Err(No(StatusCode::UNAUTHORIZED, "TOKEN_INVALID"))
+    /// The player a request's pass names.
+    async fn who(&self, h: &HeaderMap) -> Result<String, No> {
+        let pass = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+        let pass = pass.ok_or(No(StatusCode::UNAUTHORIZED, "TOKEN_REQUIRED"))?;
+        let since = Instant::now();
+        loop {
+            match self.network.check(pass) {
+                Ok(p) if name_ok(&p.name) => return Ok(p.name),
+                // The keys are on their way.
+                Err(code::WAIT) if since.elapsed() < KEYS_WAIT => tokio::time::sleep(KEYS_LOOK).await,
+                Err(code::WAIT) => return Err(No(StatusCode::SERVICE_UNAVAILABLE, "NO_KEYS")),
+                Ok(_) | Err(_) => {
+                    log::info!("a pass refused");
+                    return Err(No(StatusCode::UNAUTHORIZED, "TOKEN_INVALID"));
+                }
             }
         }
     }
-
     pub fn router(self: Arc<App>) -> Router {
         let everybody_s = Router::new()
             .route("/v1/players/{name}", get(player))
@@ -301,7 +299,7 @@ fn answer(v: &Verdict) -> Response {
 /// `{"match": "<32 hex digits>", "board": 0, "lines": [{"name": "Ann", "kills": 3, "deaths": 2}, ...]}`: the
 /// sender's own line must be on it.
 async fn report(State(app): State<Arc<App>>, head: HeaderMap, body: axum::body::Bytes) -> Result<Response, No> {
-    let who = app.who(&head)?;
+    let who = app.who(&head).await?;
     if !app.allowed(RESULTS, &who.to_lowercase()) {
         let wait = [(header::RETRY_AFTER, "10")];
         return Ok((wait, No(StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED")).into_response());
@@ -313,7 +311,7 @@ async fn report(State(app): State<Arc<App>>, head: HeaderMap, body: axum::body::
     }
     let mut lines = Board::new();
     for l in r.lines {
-        if !fod_infinity::account::name_ok(&l.name) {
+        if !name_ok(&l.name) {
             return Err(No(StatusCode::BAD_REQUEST, "LINES"));
         }
         if l.kills > MOST_GAINED || l.deaths > MOST_GAINED {
@@ -339,7 +337,7 @@ async fn report(State(app): State<Arc<App>>, head: HeaderMap, body: axum::body::
 
 /// What became of the asker's line in a match: waiting, counted (with what it gave, and the rank now) or refused.
 async fn verdict(State(app): State<Arc<App>>, Path(id): Path<String>, head: HeaderMap) -> Result<Response, No> {
-    let who = app.who(&head)?;
+    let who = app.who(&head).await?;
     let v = lock(&app.matches).verdict(match_id(&id)?, &who);
     v.map(|v| answer(&v)).ok_or(No(StatusCode::NOT_FOUND, "NO_MATCH"))
 }

@@ -9,10 +9,11 @@ const USAGE: &str = "usage: fod-records --db FILE --url URL [--bind ADDR:PORT] [
        fod-records delete NAME --db FILE     forget a player
        fod-records backup TO --db FILE       a copy of the database, also while the server runs
 
-  --db FILE          the one SQLite file (made if missing)
-  --url URL          this server's public address, as the games are told it: players' tokens are for it
+  --db FILE          the one SQLite file (made if missing); this server's own key is beside it, in FILE with the ending
+                     .key, and so are the network's public keys
+  --url URL          this server's public address, as the games are told it: players' passes are for it
   --bind ADDR:PORT   where to listen for HTTP, behind your TLS proxy (default 127.0.0.1:7310)
-  --identity URL     the Identity Provider whose accounts play here (default: Infinity's)";
+  --identity URL     the Identity service whose accounts play here (default: Infinity's)";
 
 fn fail(why: impl std::fmt::Display) -> ! {
     eprintln!("fod-records: {why}");
@@ -72,9 +73,8 @@ fn main() {
         return;
     }
     let Some(url) = a.url else { usage() };
-    let identity = a.identity.unwrap_or_else(|| fod_infinity::IDENTITY.into());
-    let app = App::new(store, &url, &identity);
-    app.watch_keys(&identity);
+    let identity = a.identity.unwrap_or_else(|| infinity::IDENTITY.into());
+    let app = App::new(store, &url, &identity, db.with_extension("key")).unwrap_or_else(|e| fail(e));
     let bind = a.bind.unwrap_or(SocketAddr::from(([127, 0, 0, 1], 7310)));
     let l = std::net::TcpListener::bind(bind).unwrap_or_else(|e| fail(format!("{bind}: {e}")));
     log::info!("records of {url} in {}, on http://{bind}", db.display());

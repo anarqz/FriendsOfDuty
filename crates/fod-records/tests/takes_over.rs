@@ -1,0 +1,147 @@
+//! This program in place of the one that ran before, on the same database, address and command line; and the other way
+//! round. `FOD_RECORDS_BEFORE` names the program before, such as a release's: without it, this one follows itself.
+//! `FOD_RECORDS_NOW` names this one, for tests that run on another computer than the one that built them.
+
+mod common;
+
+use common::{Identity, decided, get, get_as, post};
+use rusqlite::{Connection, OpenFlags, types::Value as Cell};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+struct Program(Child);
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Place {
+    db: PathBuf,
+    url: String,
+    network: Identity,
+}
+
+impl Place {
+    /// Starts a program as its unit does, and waits until it answers.
+    fn run(&self, program: &Path) -> Program {
+        let mut c = Command::new(program);
+        c.arg("--db").arg(&self.db).args(["--url", &self.url, "--bind", &self.url["http://".len()..]]);
+        let child = c.args(["--identity", &self.network.url]).stderr(Stdio::null()).spawn().unwrap();
+        let (running, since) = (Program(child), Instant::now());
+        while ureq::get(&format!("{}/v1/health", self.url)).call().is_err() {
+            assert!(since.elapsed() < Duration::from_secs(20), "{} does not answer", program.display());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        running
+    }
+
+    /// A match in which all agree.
+    fn play(&self, id: &str, game: Option<&str>, lines: &[(&str, u64, u64)]) {
+        let all: Vec<Value> = lines.iter().map(|(n, k, d)| json!({"name": n, "kills": k, "deaths": d})).collect();
+        let report = json!({"match": id, "board": 0, "lines": all});
+        let pass = |name: &str| self.network.pass(name, &self.url, game);
+        for (name, ..) in lines {
+            // The program before may not have the network's keys yet.
+            let since = Instant::now();
+            let mut got = post(&format!("{}/v1/matches", self.url), &pass(name), report.clone());
+            while got.0 == 401 && since.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(100));
+                got = post(&format!("{}/v1/matches", self.url), &pass(name), report.clone());
+            }
+            assert_eq!(got.0, 200, "{}", got.1);
+        }
+        for (name, kills, _) in lines {
+            let v = decided(&self.url, &pass(name), id);
+            assert_eq!((&v["state"], &v["kills"]), (&json!("counted"), &json!(kills)), "{name}");
+        }
+    }
+
+    /// What the released games and launchers ask.
+    fn asked(&self) -> Vec<Value> {
+        let paths = [
+            "boards/0?first=1&count=10",
+            "boards/0?first=2&count=1",
+            "boards/1?first=1&count=10",
+            "boards/0/players?names=ann,nobody,CID",
+            "boards/month?limit=50",
+            "boards/month?last=1",
+            "players/ann",
+            "players/nobody",
+        ];
+        paths.iter().map(|p| get(&format!("{}/v1/{p}", self.url))).map(|(s, v)| json!([s, v])).collect()
+    }
+
+    /// Every table, row and column.
+    fn rows(&self) -> Vec<(String, Vec<Vec<Cell>>)> {
+        let db = Connection::open_with_flags(&self.db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let mut names = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap();
+        let names: Vec<String> = names.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        let of = |table: &String| {
+            let mut q = db.prepare(&format!("SELECT * FROM {table} ORDER BY board, key, kills, at")).unwrap();
+            let n = q.column_count();
+            let all = q.query_map([], |r| (0..n).map(|i| r.get(i)).collect()).unwrap().map(Result::unwrap).collect();
+            (table.clone(), all)
+        };
+        names.iter().map(of).collect()
+    }
+}
+
+/// Whether `new` says all that `old` does. It may say more.
+fn holds(new: &Value, old: &Value) -> bool {
+    match (new, old) {
+        (Value::Object(n), Value::Object(o)) => o.iter().all(|(k, v)| n.get(k).is_some_and(|n| holds(n, v))),
+        (Value::Array(n), Value::Array(o)) => n.len() == o.len() && n.iter().zip(o).all(|(n, o)| holds(n, o)),
+        _ => new == old,
+    }
+}
+
+#[test]
+fn every_row_stays_and_released_games_go_on() {
+    let named = |var| std::env::var_os(var).map(PathBuf::from);
+    let this = named("FOD_RECORDS_NOW").unwrap_or_else(|| env!("CARGO_BIN_EXE_fod-records").into());
+    let before = named("FOD_RECORDS_BEFORE").unwrap_or_else(|| this.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let place =
+        Place { db: dir.path().join("records.db"), url: format!("http://{free}"), network: Identity::start(true) };
+    let id = |n: u8| format!("{n:02x}").repeat(16);
+
+    let running = place.run(&before);
+    place.play(&id(1), None, &[("Ann", 12, 5), ("Bob", 20, 2)]);
+    place.play(&id(2), None, &[("Ann", 1, 9), ("Cid", 7, 7), ("Bob", 0, 3)]);
+    let (rows, said) = (place.rows(), place.asked());
+    assert_eq!(
+        rows.iter().map(|(name, all)| (name.as_str(), all.len())).collect::<Vec<_>>(),
+        [("careers", 3), ("gains", 5)]
+    );
+    drop(running);
+
+    let running = place.run(&this);
+    assert_eq!(place.rows(), rows);
+    for (new, old) in place.asked().iter().zip(&said) {
+        assert!(holds(new, old), "{new}\nwas {old}");
+    }
+    let no_match = format!("{}/v1/matches/{}", place.url, id(9));
+    let wrong = place.network.pass("Ann", &place.url, Some("othergame"));
+    assert_eq!(get_as(&no_match, &wrong).0, 401);
+    // A released game and a new one, whose passes name the game.
+    place.play(&id(3), None, &[("Ann", 3, 0), ("Bob", 1, 1)]);
+    place.play(&id(4), Some("friendsofduty"), &[("Ann", 4, 0), ("Dee", 2, 1)]);
+    let (rows, said) = (place.rows(), place.asked());
+    assert_eq!(said[0][1]["total"], 4);
+    assert_eq!((&said[6][1]["kills"], &said[6][1]["deaths"]), (&json!(20), &json!(14)));
+    drop(running);
+
+    // The way back.
+    let _running = place.run(&before);
+    assert_eq!(place.rows(), rows);
+    for (old, new) in place.asked().iter().zip(&said) {
+        assert!(holds(new, old), "{old}\nwas {new}");
+    }
+    place.play(&id(5), None, &[("Ann", 1, 0), ("Bob", 1, 1)]);
+}

@@ -181,6 +181,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
+name = "argon2"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c3610892ee6e0cbce8ae2700349fcf8f98adb0dbfbee85aec3c9179d29cc072"
+dependencies = [
+ "base64ct",
+ "blake2",
+ "cpufeatures 0.2.17",
+ "password-hash",
+]
+
+[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -284,15 +296,39 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 [[package]]
 name = "beholder-client"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=53981b7a9a57da7e944dcfc18083b1d17b274b0c#53981b7a9a57da7e944dcfc18083b1d17b274b0c"
+source = "git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115#0fa123e4dd9ea26fb27485c6c74cd1238e6fd115"
 dependencies = [
  "base64",
- "beholder-proto",
+ "beholder-proto 0.1.0 (git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115)",
  "ed25519-dalek",
  "getrandom 0.2.17",
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "beholder-client"
+version = "0.1.0"
+source = "git+https://github.com/InfinityMP/beholder?rev=53981b7a9a57da7e944dcfc18083b1d17b274b0c#53981b7a9a57da7e944dcfc18083b1d17b274b0c"
+dependencies = [
+ "base64",
+ "beholder-proto 0.1.0 (git+https://github.com/InfinityMP/beholder?rev=53981b7a9a57da7e944dcfc18083b1d17b274b0c)",
+ "ed25519-dalek",
+ "getrandom 0.2.17",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "beholder-proto"
+version = "0.1.0"
+source = "git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115#0fa123e4dd9ea26fb27485c6c74cd1238e6fd115"
+dependencies = [
+ "base64",
+ "ed25519-dalek",
+ "serde",
 ]
 
 [[package]]
@@ -331,6 +367,15 @@ name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+
+[[package]]
+name = "blake2"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
+dependencies = [
+ "digest",
+]
 
 [[package]]
 name = "block-buffer"
@@ -1245,7 +1290,7 @@ name = "fod-infinity"
 version = "0.1.2"
 dependencies = [
  "base64",
- "beholder-client",
+ "beholder-client 0.1.0 (git+https://github.com/InfinityMP/beholder?rev=53981b7a9a57da7e944dcfc18083b1d17b274b0c)",
  "chacha20poly1305",
  "ed25519-dalek",
  "fod-plugin",
@@ -1356,12 +1401,15 @@ name = "fod-records"
 version = "0.1.2"
 dependencies = [
  "axum",
+ "base64",
+ "ed25519-dalek",
  "env_logger",
- "fod-infinity",
+ "infinity",
  "log",
  "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "ureq",
 ]
@@ -1899,6 +1947,26 @@ checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.2",
+]
+
+[[package]]
+name = "infinity"
+version = "0.1.0"
+source = "git+https://github.com/InfinityMP/infinity-sdk?rev=010776530639cff92054ad651bb4f305c12b19a4#010776530639cff92054ad651bb4f305c12b19a4"
+dependencies = [
+ "argon2",
+ "base64",
+ "beholder-client 0.1.0 (git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115)",
+ "beholder-proto 0.1.0 (git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115)",
+ "chacha20poly1305",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "hkdf",
+ "libc",
+ "serde_json",
+ "sha2",
+ "ureq",
+ "x25519-dalek",
 ]
 
 [[package]]
@@ -2713,6 +2781,17 @@ dependencies = [
  "redox_syscall 0.5.18",
  "smallvec",
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "password-hash"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "346f04948ba92c43e8469c1ee6736c7563d71012b17d40745260fe106aac2166"
+dependencies = [
+ "base64ct",
+ "rand_core 0.6.4",
+ "subtle",
 ]
 
 [[package]]
