@@ -1,8 +1,8 @@
 # Netplay
 
-Playing Friends of Duty online on any network that has a `netplay.h` plugin. This mod knows none by name. `netplay.h` is
-one small, neutral header (MIT): a network has one plugin for every game that takes it, and a game takes the plugin of
-any network.
+Playing Friends of Duty online on any network that has a `netplay.h` plugin. `netplay.h` is one small, neutral header
+(MIT): a network has one plugin for every game that takes it, and a game takes the plugin of any network. The mod tells
+the plugin what networks know the game by (`KEYS`: today Infinity's App ID, which is no secret), and works without.
 
 ## Which plugin
 
@@ -30,21 +30,24 @@ Players meet only with the same version and the same mode (classic or United Off
 
 ## Leaderboards
 
-The game has one board, kept from ranked matches: the kills of a whole career, with the deaths beside them. The network
-keeps it as `kills`, and decides which matches count. On a network with the Infinity SDK it is set up like this:
+The game has one board, `kills`, kept from ranked matches: the kills of a whole career, with the deaths beside them. The
+mod names the server that keeps it, Friends of Duty's own (`crates/fod-records`), and a plugin may be told another. That
+server shows the board to any plugin, but takes no results from one yet, only from `mods/infinity`: with this mod, what
+is played does not change a career there. The Infinity SDK's records server takes them, set up like this:
 
 ```toml
-[[board]]
 game = "friendsofduty"
+
+[[board]]
 id = "kills"
 title = "Kills"
+columns = [{ title = "Kills" }, { title = "Deaths" }]
 word = "players"
 keep = "sum"
 periods = ["ever", "month"]
 least = 0
 most = 500
 ```
-
 A match that did not count says so on the menus. The host's game keeps the score, as it always did, so a host's game
 changed to give everybody the same false numbers would still be believed. With this mod a ranked match begins once two
 players are ready, where the game waited for half of the room's places.

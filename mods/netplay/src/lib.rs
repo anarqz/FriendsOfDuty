@@ -22,6 +22,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const VARIABLE: &str = "NETPLAY_PROVIDER";
+/// What networks gave this game to be known by (Infinity's App ID). None is a secret.
+const KEYS: &CStr = c"app_friendsofduty_9e6f577d5459619c3a48b254";
+/// The game's own leaderboards (crates/fod-records). They are shown to any plugin; results they take from
+/// mods/infinity alone.
+const RECORDS: &CStr = c"https://friendsofduty.infinitymp.dev";
 /// The id of the mode that is United Offensive.
 const UNITED_OFFENSIVE: &str = "united-offensive";
 /// How long the game waits at a room's door, in milliseconds: a network may have to find a path first.
@@ -416,6 +421,8 @@ fn load(game: Game) -> Result<(), String> {
         join_server: None,
         scores_found: Some(scores_found),
         counted: Some(counted),
+        keys: KEYS.as_ptr(),
+        records: RECORDS.as_ptr(),
     }));
     let wrong = |e: libloading::Error| format!("{}: {e}", path.display());
     // SAFETY: the player or their launcher put this program there to be run. It stays for as long as the game runs.

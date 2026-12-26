@@ -112,6 +112,8 @@ pub struct NetplayGame {
     pub join_server: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
     pub scores_found: Option<unsafe extern "C" fn(*mut c_void, u32, *const NetplayScore, u32, u32)>,
     pub counted: Option<unsafe extern "C" fn(*mut c_void, *const c_char, c_int)>,
+    pub keys: *const c_char,
+    pub records: *const c_char,
 }
 
 pub type Inbound =
@@ -143,6 +145,6 @@ pub struct NetplayProvider {
 // As a C compiler lays them out.
 const _: () = {
     assert!(size_of::<NetplayRoom>() == 48 && size_of::<NetplayPlayer>() == 120);
-    assert!(size_of::<NetplayGame>() == 120 && size_of::<NetplayProvider>() == 144);
+    assert!(size_of::<NetplayGame>() == 136 && size_of::<NetplayProvider>() == 144);
     assert!(size_of::<NetplayScore>() == 240);
 };
