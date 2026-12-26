@@ -10,6 +10,8 @@ set -euo pipefail
 built=$1
 to=$2
 system=$3
+version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)".*/\1/p' Cargo.toml)
+[ -n "$version" ] || { echo "no version in Cargo.toml" >&2; exit 1; }
 
 for m in infinity:fod_infinity united-offensive:fod_uo; do
     id=${m%%:*}
@@ -22,4 +24,6 @@ for m in infinity:fod_infinity united-offensive:fod_uo; do
     mkdir -p "$to/mods/$id"
     tr -d '\r' <"mods/$id/mod.json" >"$to/mods/$id/mod.json"
     cp "$built/$file" "$to/mods/$id/$file"
+    # What the launcher tells a library of another release by.
+    printf '%s %s\n' "$version" "$(sha256sum <"$built/$file" | cut -d' ' -f1)" >"$to/mods/$id/VERSION"
 done

@@ -61,6 +61,16 @@ impl Updates {
         let (say, hear) = channel();
         std::thread::spawn(move || {
             let shop = fod_update::workshop();
+            // The rest of the update that brought this version, when only the programs came with it.
+            if let (Some(shop), Ok(folder)) = (&shop, fod_update::ours()) {
+                let old = fod_update::old_mods(&folder);
+                if !old.is_empty()
+                    && let Err(e) = fod_update::renew_mods(&old, shop)
+                {
+                    let _ = say.send(Word::Trouble(format!("the mods are still an older version's: {e}")));
+                    return;
+                }
+            }
             let found = fod_update::newer_than(Version::ours(), shop.as_deref());
             let _ = say.send(match found {
                 Ok(Some(r)) if r.whole() => Word::Found(Some(Box::new(r))),

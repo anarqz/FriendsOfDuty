@@ -98,6 +98,57 @@ pub fn wanted() -> &'static [&'static str] {
     }
 }
 
+/// The mods that come with the game, in `mods` beside its programs: each one's folder, and its library.
+const MODS: [(&str, &str); 2] = if cfg!(windows) {
+    [("infinity", "fod_infinity.dll"), ("united-offensive", "fod_uo.dll")]
+} else {
+    [("infinity", "libfod_infinity.so"), ("united-offensive", "libfod_uo.so")]
+};
+/// Beside a mod's library: the release it is of, and its SHA-256.
+const STAMP: &str = "VERSION";
+
+/// The libraries of those mods in `folder` that are not of this release. An update replaces the programs alone (0.1.2
+/// knew no better), and a mod of another release would keep its player away from everybody who has this one.
+pub fn old_mods(folder: &Path) -> Vec<PathBuf> {
+    let ours = |lib: &Path| {
+        let said = std::fs::read_to_string(lib.with_file_name(STAMP)).unwrap_or_default();
+        said.split_whitespace().eq([Version::ours().to_string().as_str(), &hash(lib).unwrap_or_default()])
+    };
+    let all = MODS.iter().map(|(id, lib)| folder.join("mods").join(id).join(lib));
+    all.filter(|lib| lib.is_file() && !ours(lib)).collect()
+}
+
+/// Fetches this release's own libraries for [`old_mods`] and puts them in place. Nothing is touched until all of them
+/// are down and checked.
+pub fn renew_mods(old: &[PathBuf], shop: &Path) -> Result<(), String> {
+    let release = ask(Some(&format!("v{}", Version::ours())))?;
+    let mut down = Vec::new();
+    for lib in old {
+        let name = lib.file_name().unwrap_or_default().to_string_lossy();
+        let asset = release.asset(&name).ok_or_else(|| format!("{name} is not in the release"))?;
+        let here = shop.join("mods").join(&*name);
+        fetch(asset, &here)?;
+        down.push((here, lib));
+    }
+    down.iter().try_for_each(|(from, lib)| put_mod(from, lib))
+}
+
+/// A game that runs keeps its library: it is moved aside, as the updater does with programs.
+fn put_mod(from: &Path, lib: &Path) -> Result<(), String> {
+    let wrong = |e: std::io::Error| format!("{}: {e}", lib.display());
+    let aside = lib.with_extension("old");
+    let _ = std::fs::remove_file(&aside);
+    std::fs::rename(lib, &aside).map_err(wrong)?;
+    if let Err(e) = std::fs::copy(from, lib) {
+        let _ = std::fs::remove_file(lib);
+        let _ = std::fs::rename(&aside, lib);
+        return Err(wrong(e));
+    }
+    let _ = std::fs::remove_file(from);
+    let _ = std::fs::remove_file(&aside);
+    std::fs::write(lib.with_file_name(STAMP), format!("{} {}\n", Version::ours(), hash(lib)?)).map_err(wrong)
+}
+
 /// Whether this is the one-file Linux build, which is replaced whole.
 pub fn in_appimage() -> bool {
     std::env::var_os("APPIMAGE").is_some()
@@ -122,7 +173,7 @@ pub fn latest(keep_in: Option<&Path>) -> Result<Release, String> {
     {
         return Ok(release);
     }
-    let release = ask()?;
+    let release = ask(None)?;
     if let Some(path) = &kept
         && let Ok(text) = serde_json::to_string(&release)
     {
@@ -134,15 +185,17 @@ pub fn latest(keep_in: Option<&Path>) -> Result<Release, String> {
     Ok(release)
 }
 
-/// Asks GitHub, and if it will not answer, reads the release's own page instead.
-fn ask() -> Result<Release, String> {
+/// Asks GitHub for the newest release, or for the one with this tag, and if it will not answer, reads the release's
+/// own page instead.
+fn ask(tag: Option<&str>) -> Result<Release, String> {
     let repo = repository();
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let which = tag.map_or_else(|| "latest".to_string(), |t| format!("tags/{t}"));
+    let url = format!("https://api.github.com/repos/{repo}/releases/{which}");
     match get(&url, &["-H", "Accept: application/vnd.github+json"]) {
         Ok((200, body)) => from_api(&body),
         // Sixty questions an hour are allowed from one address, and a house of Steam Decks shares one.
-        Ok((403 | 429, _)) => from_page(&repo),
-        Ok((404, _)) => Err("there are no releases yet".into()),
+        Ok((403 | 429, _)) => from_page(&repo, tag),
+        Ok((404, _)) => Err("there is no such release".into()),
         Ok((code, _)) => Err(format!("GitHub answered {code}")),
         Err(e) => Err(e),
     }
@@ -175,15 +228,15 @@ fn from_api(body: &str) -> Result<Release, String> {
 }
 
 /// Reads the list of files from the release's own page, which says the same hashes and is not rationed.
-fn from_page(repo: &str) -> Result<Release, String> {
-    // Where "latest" leads tells us the tag without asking the interface.
-    let (_, head) = get(&format!("https://github.com/{repo}/releases/latest"), &["-I"])?;
-    let tag = head
-        .lines()
-        .find_map(|l| l.to_ascii_lowercase().starts_with("location:").then(|| l.rsplit('/').next()))
-        .flatten()
-        .map(|t| t.trim().to_string())
-        .ok_or("GitHub would not say which release is the newest")?;
+fn from_page(repo: &str, tag: Option<&str>) -> Result<Release, String> {
+    let tag = match tag {
+        Some(t) => t.to_string(),
+        None => {
+            // Where "latest" leads tells us the tag without asking the interface.
+            let (_, head) = get(&format!("https://github.com/{repo}/releases/latest"), &["-I"])?;
+            tag_in(&head).ok_or("GitHub would not say which release is the newest")?
+        }
+    };
     let version = Version::read(&tag).ok_or_else(|| format!("{tag} is not a version we understand"))?;
     let (code, page) = get(&format!("https://github.com/{repo}/releases/expanded_assets/{tag}"), &[])?;
     if code != 200 {
@@ -206,6 +259,12 @@ fn from_page(repo: &str) -> Result<Release, String> {
         assets.push(Asset { name, url: format!("https://github.com{href}"), sha256, size: 0 });
     }
     Ok(Release { tag, version, notes: String::new(), assets })
+}
+
+/// The tag that "latest" led to. A repository that was moved leads to its new place first, which names no tag.
+fn tag_in(head: &str) -> Option<String> {
+    let places = head.lines().filter_map(|l| l.split_once(':')).filter(|(k, _)| k.eq_ignore_ascii_case("location"));
+    places.rev().find_map(|(_, to)| to.trim().split_once("/releases/tag/")).map(|(_, tag)| tag.to_string())
 }
 
 /// Fetches something, giving what the server said and what it sent.
@@ -419,6 +478,43 @@ mod tests {
         assert_eq!(r.notes, "notes here");
         assert_eq!(r.asset("fod-launcher.exe").and_then(|a| a.sha256.clone()), Some("ab12".into()));
         assert_eq!(r.asset("nohash").and_then(|a| a.sha256.clone()), None, "no hash is kept as none");
+    }
+
+    #[test]
+    fn the_newest_release_is_found_wherever_the_repository_went() {
+        let head = "HTTP/1.1 301 Moved Permanently\r\nLocation: https://github.com/new/Name/releases/latest\r\n\r\n\
+            HTTP/1.1 302 Found\r\nlocation: https://github.com/new/Name/releases/tag/v0.2.1\r\n\r\nHTTP/1.1 200 OK\r\n";
+        assert_eq!(tag_in(head).as_deref(), Some("v0.2.1"));
+        assert_eq!(
+            tag_in("HTTP/1.1 302 Found\r\nLocation: https://github.com/new/Name/releases\r\n"),
+            None,
+            "none yet"
+        );
+    }
+
+    #[test]
+    fn a_mod_of_another_release_is_told_by_its_stamp() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let at = folder.path();
+        assert!(old_mods(at).is_empty(), "no mods, nothing to renew");
+        let libs: Vec<_> = MODS.iter().map(|(id, lib)| at.join("mods").join(id).join(lib)).collect();
+        for lib in &libs {
+            std::fs::create_dir_all(lib.parent().unwrap()).expect("made");
+            std::fs::write(lib, b"of 0.1.2, with no stamp").expect("written");
+        }
+        assert_eq!(old_mods(at), libs);
+        let new = at.join("new");
+        std::fs::write(&new, b"of this one").expect("written");
+        put_mod(&new, &libs[0]).expect("put in place");
+        assert_eq!((std::fs::read(&libs[0]).unwrap(), new.exists()), (b"of this one".to_vec(), false));
+        assert_eq!(std::fs::read_dir(libs[0].parent().unwrap()).unwrap().count(), 2, "the library and its stamp");
+        assert_eq!(old_mods(at), libs[1..]);
+        // The files of an older release, put back by hand over these, leave the stamp behind.
+        std::fs::write(&libs[0], b"of 0.1.2, with no stamp").expect("written");
+        assert_eq!(old_mods(at), libs);
+        // Nothing to put in place: the old one stays.
+        assert!(put_mod(&at.join("gone"), &libs[0]).is_err());
+        assert_eq!(std::fs::read(&libs[0]).unwrap(), b"of 0.1.2, with no stamp");
     }
 
     #[test]
