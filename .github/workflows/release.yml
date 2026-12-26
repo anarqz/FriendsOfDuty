@@ -53,6 +53,8 @@ jobs:
           # the version, which the Infinity Launcher reads. The updater takes the programs one at a time.
           cp out/* pack/
           bash packaging/mods.sh target/release pack windows
+          # The mods' libraries on their own too: a launcher that replaced its programs alone fetches them.
+          cp pack/mods/*/*.dll out/
           printf '%s\n' "${GITHUB_REF_NAME#v}" > pack/VERSION
           (cd pack && 7z a -tzip ../out/friends-of-duty-windows-x64.zip ./*)
       - uses: actions/upload-artifact@v4
@@ -97,6 +99,7 @@ jobs:
           # As for Windows: one file with the mods and the version, for the Infinity Launcher.
           cp README.md LICENSE pack/
           bash packaging/mods.sh target/x86_64-unknown-linux-gnu/release pack linux
+          cp pack/mods/*/*.so out/
           printf '%s\n' "${GITHUB_REF_NAME#v}" > pack/VERSION
           (cd pack && zip -qr ../out/friends-of-duty-linux-x64.zip .)
       - uses: actions/upload-artifact@v4
@@ -127,7 +130,8 @@ jobs:
           # Every name the launcher looks for must be here, or an update would stop halfway.
           for name in fod-launcher.exe fod-updater.exe fod-exporter.exe fod-game.exe friends-of-duty-windows-x64.zip \
                       FriendsOfDuty-x86_64.AppImage fod-launcher fod-updater fod-exporter fod-game \
-                      friends-of-duty-linux-x64.zip fod-records-linux-x64; do
+                      friends-of-duty-linux-x64.zip fod-records-linux-x64 \
+                      fod_infinity.dll fod_uo.dll libfod_infinity.so libfod_uo.so; do
             [ -s "$name" ] || { echo "::error::$name is missing from the release"; exit 1; }
           done
           # Nothing of the game, no licence and no key is ever published, loose or in the zips.
@@ -143,6 +147,8 @@ jobs:
               unzip -Z1 "$z" | grep -qx "$need" || { echo "::error::$z has no $need"; exit 1; }
             done
           done
+          # What the Infinity Launcher reads to list, install and start the game.
+          cp ../infinity.json .
           sha256sum ./* > SHA256SUMS
           cat SHA256SUMS
       - name: Publish it
@@ -155,6 +161,8 @@ jobs:
           {
             echo "Friends of Duty ${TAG}."
             echo
+            # What is new in it, from CHANGELOG.md.
+            sed -n "/^## ${TAG#v}\$/,/^## /{/^## /!p}" CHANGELOG.md
             echo "The multiplayer of Call of Duty Classic, built from your own copy of the game."
             echo "Nothing of the game is in this release: you need your own package, licence and console keys."
             echo

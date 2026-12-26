@@ -10,20 +10,20 @@ All of it is Rust.
 
 <br>
 
-[![Latest release](https://img.shields.io/github/v/release/InfinityMP/FriendsOfDuty?style=for-the-badge&logo=github&label=release&color=1553FA)](https://github.com/InfinityMP/FriendsOfDuty/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/InfinityMP/FriendsOfDuty/total?style=for-the-badge&color=00B4D8)](https://github.com/InfinityMP/FriendsOfDuty/releases)
-[![License: GPL-3.0-or-later](https://img.shields.io/github/license/InfinityMP/FriendsOfDuty?style=for-the-badge&color=7B61FF)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/InfinityMP/FriendsOfDuty?style=for-the-badge&color=F5A623)](https://github.com/InfinityMP/FriendsOfDuty/stargazers)
+[![Latest release](https://img.shields.io/github/v/release/anarqz/FriendsOfDuty?style=for-the-badge&logo=github&label=release&color=1553FA)](https://github.com/anarqz/FriendsOfDuty/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/anarqz/FriendsOfDuty/total?style=for-the-badge&color=00B4D8)](https://github.com/anarqz/FriendsOfDuty/releases)
+[![License: GPL-3.0-or-later](https://img.shields.io/github/license/anarqz/FriendsOfDuty?style=for-the-badge&color=7B61FF)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/anarqz/FriendsOfDuty?style=for-the-badge&color=F5A623)](https://github.com/anarqz/FriendsOfDuty/stargazers)
 
 ![Windows](https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux%20%26%20Steam%20Deck-x64-1A9FFF?style=flat-square&logo=linux&logoColor=white)
 ![Vulkan](https://img.shields.io/badge/Vulkan-through%20wgpu-A41E22?style=flat-square&logo=vulkan&logoColor=white)
 ![Rust](https://img.shields.io/badge/all%20of%20it-Rust-B7410E?style=flat-square&logo=rust&logoColor=white)
 
-**[Download](https://github.com/InfinityMP/FriendsOfDuty/releases/latest)** ·
+**[Download](https://github.com/anarqz/FriendsOfDuty/releases/latest)** ·
 **[What you need](docs/KEYS.md)** ·
 **[For other launchers](docs/CONFIG.md)** ·
-**[Report a bug](https://github.com/InfinityMP/FriendsOfDuty/issues/new)**
+**[Report a bug](https://github.com/anarqz/FriendsOfDuty/issues/new)**
 
 </div>
 
@@ -98,14 +98,15 @@ chmod +x FriendsOfDuty-x86_64.AppImage
 On a Deck, copy it over, add it to Steam as a non-Steam game, and it opens the launcher in Game Mode. Setting the
 game up takes seconds there, and a match holds 60 pictures a second.
 
-[latest]: https://github.com/InfinityMP/FriendsOfDuty/releases/latest
+[latest]: https://github.com/anarqz/FriendsOfDuty/releases/latest
 
 ### Playing with others
 
 **Online, through Infinity.** Started from the Infinity Launcher, signed in with your Infinity account, the game
 plays online with the Infinity mod that comes with it ([`mods/infinity`](mods/infinity/README.md)): Play Online finds
 rooms of players anywhere, through any router, on an encrypted line, and every name is the player's Infinity
-gamertag. Invite Friends in a lobby invites your Infinity friends, and their invitations show on your menus. Ranked
+gamertag. Without the Launcher, turn the mod on and sign in from the game's menus. Everybody in a room needs the same
+version of the game. Invite Friends in a lobby invites your Infinity friends, and their invitations show on your menus. Ranked
 matches keep the game's leaderboards on Infinity, and begin once two players are ready.
 
 **On a local network**, without the mod: everybody chooses Play Online and the same kind of match. The first makes a
@@ -117,7 +118,7 @@ goes between the computers on a local network is not encrypted.**
 
 The launcher checks for a newer release by itself and offers it. Nothing is installed without the SHA-256 that
 GitHub records for that file, every file is moved aside before being replaced, and if any part of an update fails
-the whole of it is put back. It never touches a copy your system's package manager looks after, and
+the whole of it is put back. The mods that come with the game follow at the launcher's next start. It never touches a copy your system's package manager looks after, and
 `FOD_NO_UPDATE=1` turns it off.
 
 ## Where it stands
