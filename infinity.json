@@ -1,38 +1,151 @@
 {
-  "id": "friendsofduty",
+  "format": 1,
   "stage": "beta",
   "channel": "fork",
   "name": "Call of Duty Classic",
   "short_name": "CoD Classic",
-  "version": "VERSION",
-  "min_launcher": "0.1.15",
   "about": "The PlayStation 3 version of Call of Duty Classic's multiplayer, recompiled into a native program for PC and Steam Deck: no emulator. Written in Rust, drawn with wgpu on Vulkan, at up to 4K and up to 120 frames a second, and on an ultrawide screen it can show more of the world instead of black bars. Full controller support, with Xbox, PlayStation or Nintendo button prompts, as well as keyboard and mouse. Online on Infinity with rooms, friends, invitations and leaderboards, and an early United Offensive mode. A fan project, not affiliated with Activision, Infinity Ward or Sony.",
   "credits": "anarqz",
-  "server_game": "friendsofduty",
-  "rooms": { "join": { "FOD_INFINITY_JOIN": "{room}" }, "records": "https://friendsofduty.infinitymp.dev" },
+  "sdk": "infinity",
+  "rooms": {
+    "join": {
+      "FOD_INFINITY_JOIN": "{room}"
+    },
+    "records": "https://friendsofduty.infinitymp.dev"
+  },
   "tile_seed": "#9",
   "accent": "#c9a35b",
-  "repo": "InfinityMP/FriendsOfDuty",
-  "accepted_repos": ["InfinityMP/FriendsOfDuty"],
+  "accepted_repos": [
+    "anarqz/FriendsOfDuty",
+    "InfinityMP/FriendsOfDuty"
+  ],
   "known_repos": [],
   "protocol": "recomplauncher",
-  "front_end": { "program": ["fod-launcher.exe", "fod-launcher"] },
-  "proof": ["fod-game.exe"],
+  "front_end": {
+    "program": [
+      "fod-launcher.exe",
+      "fod-launcher"
+    ]
+  },
+  "proof": [
+    "fod-game.exe"
+  ],
   "version_file": "VERSION",
   "layouts": [
-    { "proof": ["fod-game"], "done": ["{data}/manifest.json"], "version_file": "VERSION" }
+    {
+      "proof": [
+        "fod-game"
+      ],
+      "done": [
+        "{data}/manifest.json"
+      ],
+      "version_file": "VERSION"
+    }
   ],
   "disk_bytes": 5368709120,
   "setup_minutes": 5,
   "update_rebuilds": false,
-  "packages": {
-    "windows-x64": [
-      { "repo": "InfinityMP/FriendsOfDuty", "tag": "vVERSION", "name": "friends-of-duty-windows-x64.zip", "size": 0, "sha256": "SHA256",
-        "kind": "zip", "strip": "", "avx2": false }
+  "recomp": {
+    "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+    "format": 1,
+    "name": "Friends of Duty",
+    "repo": "anarqz/FriendsOfDuty",
+    "inputs": [
+      {
+        "id": "game",
+        "label": "Your Call of Duty Classic package for the PlayStation 3 (NPUB30065, a .pkg file).",
+        "help": "Bought on the PlayStation Store, from your own console. It is read once, to make the game's files on this computer: nothing of it is ever sent anywhere.",
+        "formats": [
+          {
+            "type": "file",
+            "extensions": [
+              "pkg"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "rap",
+        "label": "Your licence for it, from the same console (the .rap file of NPUB30065).",
+        "help": "Its name ends in CALLOFDUTYCLSCEN.rap.",
+        "formats": [
+          {
+            "type": "file",
+            "extensions": [
+              "rap"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "keys",
+        "label": "The keys of your console (a .keys file).",
+        "help": "Friends of Duty's docs/KEYS.md tells what is in it.",
+        "formats": [
+          {
+            "type": "file",
+            "extensions": [
+              "keys"
+            ]
+          }
+        ]
+      }
     ],
-    "linux-x64": [
-      { "repo": "InfinityMP/FriendsOfDuty", "tag": "vVERSION", "name": "friends-of-duty-linux-x64.zip", "size": 0, "sha256": "SHA256",
-        "kind": "zip", "strip": "", "avx2": false }
-    ]
+    "prepare": {
+      "program": [
+        "fod-exporter.exe",
+        "fod-exporter"
+      ],
+      "args": [
+        "build",
+        "--pkg={input:game}",
+        "--rap={input:rap}",
+        "--keys={input:keys}",
+        "--out={data}",
+        "--progress=recomplauncher"
+      ],
+      "label": "Make the game's files from your package",
+      "done": [
+        "{data}/manifest.json"
+      ],
+      "keeps_copy": true
+    },
+    "start": {
+      "program": [
+        "fod-game.exe",
+        "fod-game"
+      ],
+      "args": [
+        "--data",
+        "{data}",
+        "--mod",
+        "{install}/mods/infinity"
+      ]
+    },
+    "saves": [
+      "{data}/user"
+    ],
+    "folders": {
+      "logs": [
+        {
+          "path": "{data}/user"
+        }
+      ]
+    },
+    "actions": [
+      {
+        "id": "logs",
+        "label": "Open Logs Folder",
+        "open": "logs"
+      }
+    ],
+    "system": {
+      "windows": {
+        "version": "10"
+      },
+      "linux": {
+        "glibc": "2.39"
+      }
+    }
   }
 }
