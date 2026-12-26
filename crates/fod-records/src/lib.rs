@@ -8,7 +8,7 @@
 //!
 //! Adapted from Overbright's `ob-records` (GPL-3.0-or-later).
 //!
-//! Built on NobodyPlaysLonelyNow by anarqz, https://github.com/InfinityMP/NobodyPlaysLonelyNow
+//! Who the players are is the Infinity SDK's to say, https://github.com/InfinityMP/infinity-sdk
 
 pub mod http;
 pub mod matches;

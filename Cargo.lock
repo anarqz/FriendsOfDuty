@@ -220,6 +220,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-trait"
+version = "0.1.95"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e479a42d1e9018dfd6bc42c7c719078ec5a9f697a53520cbdf076569af6fcf9"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -233,11 +244,45 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "axum"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edca88bc138befd0323b20752846e6587272d3b03b0343c8ea28a6f819e6e71f"
+dependencies = [
+ "async-trait",
+ "axum-core 0.4.5",
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "itoa",
+ "matchit 0.7.3",
+ "memchr",
+ "mime",
+ "percent-encoding",
+ "pin-project-lite",
+ "rustversion",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "serde_urlencoded",
+ "sync_wrapper",
+ "tokio",
+ "tower",
+ "tower-layer",
+ "tower-service",
+ "tracing",
+]
+
+[[package]]
+name = "axum"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "31b698c5f9a010f6573133b09e0de5408834d0c82f8d7475a89fc1867a71cd90"
 dependencies = [
- "axum-core",
+ "axum-core 0.5.6",
  "bytes",
  "form_urlencoded",
  "futures-util",
@@ -247,7 +292,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "itoa",
- "matchit",
+ "matchit 0.8.4",
  "memchr",
  "mime",
  "percent-encoding",
@@ -261,6 +306,27 @@ dependencies = [
  "tower",
  "tower-layer",
  "tower-service",
+]
+
+[[package]]
+name = "axum-core"
+version = "0.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09f2bd6146b97ae3359fa0cc6d6b376d9539582c7b4220f041a33ec24c226199"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body",
+ "http-body-util",
+ "mime",
+ "pin-project-lite",
+ "rustversion",
+ "sync_wrapper",
+ "tower-layer",
+ "tower-service",
+ "tracing",
 ]
 
 [[package]]
@@ -294,12 +360,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
+name = "beholder"
+version = "0.1.0"
+source = "git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115#0fa123e4dd9ea26fb27485c6c74cd1238e6fd115"
+dependencies = [
+ "axum 0.7.9",
+ "base64",
+ "beholder-core",
+ "ed25519-dalek",
+ "tokio",
+ "toml 0.8.23",
+ "ureq",
+]
+
+[[package]]
 name = "beholder-client"
 version = "0.1.0"
 source = "git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115#0fa123e4dd9ea26fb27485c6c74cd1238e6fd115"
 dependencies = [
  "base64",
- "beholder-proto 0.1.0 (git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115)",
+ "beholder-proto",
  "ed25519-dalek",
  "getrandom 0.2.17",
  "serde",
@@ -308,33 +388,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "beholder-client"
+name = "beholder-core"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=53981b7a9a57da7e944dcfc18083b1d17b274b0c#53981b7a9a57da7e944dcfc18083b1d17b274b0c"
+source = "git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115#0fa123e4dd9ea26fb27485c6c74cd1238e6fd115"
 dependencies = [
+ "axum 0.7.9",
  "base64",
- "beholder-proto 0.1.0 (git+https://github.com/InfinityMP/beholder?rev=53981b7a9a57da7e944dcfc18083b1d17b274b0c)",
+ "beholder-proto",
  "ed25519-dalek",
  "getrandom 0.2.17",
  "serde",
  "serde_json",
- "ureq",
+ "sha2",
+ "tokio",
+ "toml 0.8.23",
 ]
 
 [[package]]
 name = "beholder-proto"
 version = "0.1.0"
 source = "git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115#0fa123e4dd9ea26fb27485c6c74cd1238e6fd115"
-dependencies = [
- "base64",
- "ed25519-dalek",
- "serde",
-]
-
-[[package]]
-name = "beholder-proto"
-version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=53981b7a9a57da7e944dcfc18083b1d17b274b0c#53981b7a9a57da7e944dcfc18083b1d17b274b0c"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -498,7 +571,7 @@ dependencies = [
  "serde_json",
  "syn 2.0.119",
  "tempfile",
- "toml",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
@@ -1289,19 +1362,20 @@ dependencies = [
 name = "fod-infinity"
 version = "0.1.2"
 dependencies = [
+ "axum 0.7.9",
  "base64",
- "beholder-client 0.1.0 (git+https://github.com/InfinityMP/beholder?rev=53981b7a9a57da7e944dcfc18083b1d17b274b0c)",
- "chacha20poly1305",
+ "beholder",
+ "beholder-core",
  "ed25519-dalek",
+ "fod-net",
  "fod-plugin",
+ "fod-records",
  "getrandom 0.3.4",
- "hkdf",
- "libc",
+ "infinity",
  "miniz_oxide 0.8.9",
  "serde_json",
- "sha2",
- "ureq",
- "x25519-dalek",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -1400,7 +1474,7 @@ dependencies = [
 name = "fod-records"
 version = "0.1.2"
 dependencies = [
- "axum",
+ "axum 0.8.9",
  "base64",
  "ed25519-dalek",
  "env_logger",
@@ -1956,8 +2030,8 @@ source = "git+https://github.com/InfinityMP/infinity-sdk?rev=010776530639cff9205
 dependencies = [
  "argon2",
  "base64",
- "beholder-client 0.1.0 (git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115)",
- "beholder-proto 0.1.0 (git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115)",
+ "beholder-client",
+ "beholder-proto",
  "chacha20poly1305",
  "ed25519-dalek",
  "getrandom 0.3.4",
@@ -2210,6 +2284,12 @@ name = "macro_rules_attribute-proc_macro"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
+
+[[package]]
+name = "matchit"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
 
 [[package]]
 name = "matchit"
@@ -2934,7 +3014,7 @@ version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
 dependencies = [
- "toml_edit",
+ "toml_edit 0.25.22+spec-1.1.0",
 ]
 
 [[package]]
@@ -3367,6 +3447,15 @@ dependencies = [
 
 [[package]]
 name = "serde_spanned"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "serde_spanned"
 version = "1.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
@@ -3729,17 +3818,38 @@ dependencies = [
 
 [[package]]
 name = "toml"
+version = "0.8.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc1beb996b9d83529a9e75c17a1686767d148d70663143c7854d8b4a09ced362"
+dependencies = [
+ "serde",
+ "serde_spanned 0.6.9",
+ "toml_datetime 0.6.11",
+ "toml_edit 0.22.27",
+]
+
+[[package]]
+name = "toml"
 version = "0.9.12+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf92845e79fc2e2def6a5d828f0801e29a2f8acc037becc5ab08595c7d5e9863"
 dependencies = [
  "indexmap",
  "serde_core",
- "serde_spanned",
+ "serde_spanned 1.1.3",
  "toml_datetime 0.7.5+spec-1.1.0",
  "toml_parser",
  "toml_writer",
  "winnow 0.7.15",
+]
+
+[[package]]
+name = "toml_datetime"
+version = "0.6.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22cddaf88f4fbc13c51aebbf5f8eceb5c7c5a9da2ac40a13519eb5b0a0e8f11c"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -3758,6 +3868,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "toml_edit"
+version = "0.22.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41fe8c660ae4257887cf66394862d21dbca4a6ddd26f04a3560410406a2f819a"
+dependencies = [
+ "indexmap",
+ "serde",
+ "serde_spanned 0.6.9",
+ "toml_datetime 0.6.11",
+ "toml_write",
+ "winnow 0.7.15",
 ]
 
 [[package]]
@@ -3782,6 +3906,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml_write"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
+
+[[package]]
 name = "toml_writer"
 version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3800,6 +3930,7 @@ dependencies = [
  "tokio",
  "tower-layer",
  "tower-service",
+ "tracing",
 ]
 
 [[package]]
@@ -3820,6 +3951,7 @@ version = "0.1.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77"
 dependencies = [
+ "log",
  "pin-project-lite",
  "tracing-core",
 ]
@@ -4639,6 +4771,9 @@ name = "winnow"
 version = "0.7.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "winnow"

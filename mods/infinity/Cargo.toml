@@ -4,40 +4,34 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Playing online on Infinity: rooms on Beholder, a path through any router, encrypted lines, proven names."
+description = "Playing online on Infinity: the game's side of the Infinity SDK."
 
 [lib]
-# rlib too: for the example that tries it without the game.
+# rlib too: for the test that plays it without the game.
 crate-type = ["cdylib", "rlib"]
 
 [lints]
 workspace = true
 
-[features]
-# For tests and tries, never the game's: a signer of tokens as the Identity Provider's, and a writer of made-up account
-# files.
-issuer = []
-
-[[example]]
-name = "test_account"
-required-features = ["issuer"]
-
 [dependencies]
 fod-plugin.workspace = true
-# Beholder's client (MIT): STUN, punching and the relay on the game's own socket. Pinned: we use its C functions.
-beholder-client = { git = "https://github.com/InfinityMP/beholder", rev = "53981b7a9a57da7e944dcfc18083b1d17b274b0c" }
-# The same HTTPS client as Beholder's, so there is only one.
-ureq = { version = "2", default-features = false, features = ["tls"] }
+# Accounts, friends, the list of rooms, the way to a host and the encrypted lines (MIT).
+infinity.workspace = true
 serde_json.workspace = true
-base64 = "0.22"
 getrandom = "0.3"
-sha2.workspace = true
-hkdf = "0.12"
-x25519-dalek = { version = "2", features = ["static_secrets"] }
-chacha20poly1305 = "0.10"
-ed25519-dalek = "2"
 # What the game says about a room, made short enough for a listing.
 miniz_oxide = "0.8"
 
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
+[dev-dependencies]
+fod-net.workspace = true
+fod-records = { path = "../../crates/fod-records" }
+# Made-up accounts.
+infinity = { workspace = true, features = ["dev"] }
+# Infinity's own list of rooms (AGPL-3.0-or-later), run by the test: nothing of it is in the game.
+beholder = { git = "https://github.com/InfinityMP/beholder", rev = "0fa123e4dd9ea26fb27485c6c74cd1238e6fd115" }
+beholder-core = { git = "https://github.com/InfinityMP/beholder", rev = "0fa123e4dd9ea26fb27485c6c74cd1238e6fd115" }
+axum = "0.7"
+tokio = { version = "1", features = ["net", "rt-multi-thread"] }
+base64 = "0.22"
+ed25519-dalek = "2"
+tempfile.workspace = true

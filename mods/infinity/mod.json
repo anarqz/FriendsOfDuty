@@ -3,6 +3,6 @@
   "id": "infinity",
   "name": "Infinity",
   "version": "1",
-  "about": "Playing online: rooms listed on Infinity, players who reach each other through any router, an encrypted line, and every name proven by the player's Infinity account. Built on NobodyPlaysLonelyNow by anarqz, https://github.com/InfinityMP/NobodyPlaysLonelyNow",
+  "about": "Playing online: rooms listed on Infinity, players who reach each other through any router, an encrypted line, and every name proven by the player's Infinity account. Online play by Infinity, https://github.com/InfinityMP/infinity-sdk",
   "plugin": "fod_infinity"
 }

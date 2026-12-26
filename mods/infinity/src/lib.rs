@@ -1,56 +1,53 @@
 //! Infinity: playing Friends of Duty online. The base game plays on the local network; with this mod its rooms are
-//! listed on Infinity's Beholder, players reach each other through any router (or Beholder's relay), every line is
-//! encrypted, and every name is the player's Infinity gamertag, as the Identity Provider signed it.
+//! listed on Infinity, players reach each other through any router (or a relay), every line is encrypted, and every name
+//! is the player's Infinity gamertag, which their account proves.
 //!
-//! The player signs in once, in the Infinity Launcher; the mod reads that sign-in and never writes it.
-//!
-//! Built on NobodyPlaysLonelyNow by anarqz, https://github.com/InfinityMP/NobodyPlaysLonelyNow
+//! All of that is the Infinity SDK's: https://github.com/InfinityMP/infinity-sdk. This mod is what stands between it and
+//! the game: its rooms and datagrams ([`online`]), what a listing says of a room ([`room`]), the menus, and the game's
+//! own leaderboards ([`records`], [`scoreboard`]).
 
-pub mod account;
-pub mod beholder;
-pub mod http;
-pub mod identity;
-pub mod line;
-pub mod listing;
+mod browser;
 pub mod online;
+pub mod records;
+pub mod room;
 pub mod scoreboard;
-pub mod token;
 
 use fod_plugin::rooms::{Address, Network, Room};
 use fod_plugin::{Align, Color, Game, Level, NOBODY, StateField, events};
-use online::{FRIENDS_SHOWN, Online, Outside, Records};
+use infinity::Log;
+use infinity::run::{Infinity, Settings};
+use online::{FRIENDS_SHOWN, Online, Outside, Signing};
+use records::Records;
 use scoreboard::{Board, Gathering};
-use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
-use std::net::SocketAddrV4;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// This game on Beholder.
-pub const GAME: &str = "friendsofduty";
-/// The Infinity Identity Provider.
-pub const IDENTITY: &str = "https://id.anarqz.dev";
-/// Its other public address: the same accounts and the same keys.
-pub const IDENTITY_ALIAS: &str = "https://id.infinitymp.dev";
-/// Another Identity Provider (one on this computer, for trying things).
-const IDENTITY_VAR: &str = "INFINITY_IDENTITY";
-/// Another Beholder.
-const BEHOLDER_VAR: &str = "FOD_BEHOLDER";
-/// Friends of Duty's leaderboards on Infinity (`fod-records`), and the setting for others ("off": none).
+/// This game on Infinity. Everybody may know it.
+pub const APP_ID: &str = "app_friendsofduty_9e6f577d5459619c3a48b254";
+/// Friends of Duty's own leaderboards (`fod-records`), and the setting for others ("off": none). What the SDK's own
+/// setting names goes before both.
 pub const RECORDS: &str = "https://friendsofduty.infinitymp.dev";
 const RECORDS_VAR: &str = "FOD_RECORDS";
-/// The room the Infinity Launcher asks the game to join, by its code.
+const SDK_RECORDS_VAR: &str = "INFINITY_RECORDS";
+/// Another list of rooms, as this mod called the setting before it had the SDK's.
+const BEHOLDER_VAR: &str = "FOD_BEHOLDER";
+const SDK_BEHOLDER_VAR: &str = "INFINITY_BEHOLDER";
+/// The same for the room a launcher asks the game to join, by its code.
 const JOIN_VAR: &str = "FOD_INFINITY_JOIN";
 /// The mod's menus, as the game reads them.
 const MENUS: &str = "ui_mp/infinity.menu";
+/// With this file in the mod's data folder the player is not asked to sign in.
+const DO_NOT_ASK: &str = "do-not-ask";
 /// The id of the mode that is United Offensive.
 const UNITED_OFFENSIVE: &str = "united-offensive";
-const CREDIT: &str = "Built on NobodyPlaysLonelyNow by anarqz, https://github.com/InfinityMP/NobodyPlaysLonelyNow";
+const CREDIT: &str = "Online play by Infinity, https://github.com/InfinityMP/infinity-sdk";
 /// How long a word for the player stays on the menus.
 const SHOWN: Duration = Duration::from_secs(8);
-/// How long after the menus first show the Infinity Launcher's room is offered.
-const LAUNCHER_AFTER: Duration = Duration::from_secs(4);
+/// How long after the menus first show the mod opens one of its own.
+const SETTLED: Duration = Duration::from_secs(4);
 /// The game's `Cvar_VariableIntegerValue`.
 const CVAR_INT: u32 = 0x8_7890;
 /// Where the lobby asks it for `sv_maxclients`, to know whether enough players are ready for a Ranked Match to begin:
@@ -61,153 +58,131 @@ const RANKED_LEAST: i64 = 2;
 /// How players move once a match is over and its scoreboard final (the game's `PM_INTERMISSION`).
 const INTERMISSION: i32 = 5;
 
-/// An Identity Provider's address as the account store and the tokens are compared by: no trailing slash, no
-/// `#identity` tag, lower case, and the official one under its first name.
-pub fn canonical(address: &str) -> String {
-    let a = address.trim();
-    let a = a.strip_suffix("#identity").unwrap_or(a).trim_end_matches('/').to_ascii_lowercase();
-    if a == IDENTITY_ALIAS { IDENTITY.to_string() } else { a }
-}
-
-/// Text from the network as the log may show it: no control characters, no edge spaces, at most `max` characters.
-pub fn clean(text: &str, max: usize) -> String {
-    text.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_string()
-}
-
 /// Lines for the log, from any thread: the game's main thread writes them.
 static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// A word for the player, and since when it is shown: it may come while they play, and wait for the menus.
 static STATUS: Mutex<Option<(String, Option<Instant>)>> = Mutex::new(None);
 
-pub(crate) fn note(text: &str) {
-    let mut n = NOTES.lock().unwrap_or_else(|e| e.into_inner());
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn note(text: &str) {
+    let mut n = lock(&NOTES);
     if n.len() < 256 {
         n.push(text.to_string());
     }
 }
 
 /// Shows the player a word on the menus for a while; an empty one takes the last away.
-pub(crate) fn status(text: &str) {
-    let word = (!text.is_empty()).then(|| (text.to_string(), None));
-    *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = word;
+fn status(text: &str) {
+    *lock(&STATUS) = (!text.is_empty()).then(|| (text.to_string(), None));
 }
 
-/// What a joiner's game must be to play in a room of ours.
-fn build(version: &str) -> [u8; 32] {
-    Sha256::new().chain_update(b"friends-of-duty/infinity\n").chain_update(version).finalize().into()
-}
-
-/// The world outside, as it really is: the game's network and Beholder's library.
-struct Real {
-    network: Network,
-    version: String,
-    folder: std::path::PathBuf,
-    url: String,
-}
-
-fn address(a: SocketAddrV4) -> Address {
-    Address { ip: a.ip().octets(), port: a.port() }
-}
+/// The world outside, as it really is: the game's network and its menus.
+struct Real(Network);
 
 impl Outside for Real {
-    fn start(&self) {
-        if !beholder::start(&self.folder, &self.url) {
-            note("Beholder's library could not start");
-        }
-    }
-    fn send(&self, data: &[u8], to: SocketAddrV4) {
-        self.network.send(data, address(to));
+    fn send(&self, data: &[u8], to: Address) {
+        self.0.send(data, to);
     }
     fn found(&self, request: u32, rooms: &[(Room, Address)]) {
-        self.network.found(request, rooms);
+        self.0.found(request, rooms);
     }
     fn chosen(&self, request: u32, room: &Room, at: Address) {
-        if !self.network.chosen(request, room, at) {
-            self.network.found(request, &[(room.clone(), at)]);
+        if !self.0.chosen(request, room, at) {
+            self.0.found(request, &[(room.clone(), at)]);
         }
     }
     fn unreachable(&self, at: Address, refused: bool) {
-        self.network.unreachable(at, refused);
+        self.0.unreachable(at, refused);
     }
-    fn host(&self, name: &str, capacity: u32, meta: &str, port: u16) -> bool {
-        beholder::host(GAME, name, &self.version, capacity, meta, port)
+    fn note(&self, line: &str) {
+        note(line);
     }
-    fn update(&self, players: u32, meta: Option<&str>) {
-        beholder::update(players, meta);
+    fn tell(&self, words: &str) {
+        status(words);
     }
-    fn unhost(&self) {
-        beholder::unhost();
-    }
-    fn join(&self, room: &str, name: &str, port: u16) -> bool {
-        beholder::join(GAME, room, &self.version, name, port)
-    }
-    fn refresh(&self) {
-        beholder::refresh(GAME);
-    }
-    fn heard(&self, data: &[u8], from: SocketAddrV4) -> bool {
-        beholder::heard(data, from.into())
-    }
-    fn news(&self) -> Vec<beholder::News> {
-        beholder::to_send(|data, to| {
-            if let std::net::SocketAddr::V4(to) = to {
-                self.network.send(data, address(to));
-            }
-        });
-        beholder::news()
+    fn browse(&self, url: &str) {
+        browser::open(url);
     }
 }
 
-fn setting(name: &str, otherwise: &str) -> String {
-    std::env::var(name).ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| otherwise.into())
+/// A setting's value, if it has one.
+fn set(name: &str) -> Option<String> {
+    std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// The records server's address. None: there is to be none.
+fn records_at(sdk: Option<String>, ours: Option<String>) -> Option<String> {
+    match (sdk, ours) {
+        (Some(url), _) => Some(url),
+        (None, Some(off)) if off.eq_ignore_ascii_case("off") => None,
+        (None, ours) => Some(ours.unwrap_or_else(|| RECORDS.into())),
+    }
+}
+
+/// What the SDK is opened with.
+fn settings(folder: &Path, records: Option<&str>, log: Log) -> Settings {
+    // The version as the Infinity Launcher knows it: the mode is in each room's listing.
+    let mut s = Settings::usual(APP_ID, env!("CARGO_PKG_VERSION"), folder, log);
+    if let (None, Some(url)) = (set(SDK_BEHOLDER_VAR), set(BEHOLDER_VAR)) {
+        s.beholder = url;
+    }
+    s.records = records.unwrap_or_default().into();
+    s.play = s.play.or_else(|| set(JOIN_VAR));
+    s
 }
 
 fn load(game: Game) -> Result<(), String> {
-    let identity = canonical(&setting(IDENTITY_VAR, IDENTITY));
-    let player = match account::load(&identity) {
-        account::Lookup::SignedIn(a) => a,
-        account::Lookup::SignedOut => return Err(identity::Trouble::SignedOut.words()),
-        account::Lookup::Unreadable(why) => return Err(format!("the Infinity sign-in cannot be read: {why}")),
-    };
     let network = game.network().ok_or("this version of the game cannot carry its rooms on another network")?;
-    if !game.set_player_name(&player.name) {
-        game.log_as(Level::Warning, "the game did not take the Infinity gamertag as the player's name");
-    }
-    let (mode, mode_name) = match game.has_mod(UNITED_OFFENSIVE) {
-        true => (listing::UNITED_OFFENSIVE, "uo"),
-        false => (listing::CLASSIC, "classic"),
-    };
-    // The version as the Infinity Launcher knows it: the mode is in each listing, and in what a joiner must be.
-    let version = env!("CARGO_PKG_VERSION").to_string();
     let folder = game.data_folder();
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let url = setting(BEHOLDER_VAR, beholder_client::DEFAULT_URL);
-    let outside = Arc::new(Real { network, version: version.clone(), folder, url });
-    let http = http::Http::default();
-    let session = Arc::new(identity::Session::new(http, &identity));
-    let records = match setting(RECORDS_VAR, RECORDS) {
-        off if off.eq_ignore_ascii_case("off") => None,
-        url => Some(Records { url: url.trim_end_matches('/').into(), http: http::Http::default() }),
+    let (mode, mode_name) = match game.has_mod(UNITED_OFFENSIVE) {
+        true => (room::UNITED_OFFENSIVE, "uo"),
+        false => (room::CLASSIC, "classic"),
     };
-    let keyring = token::Keyring::new(&identity);
-    let built = build(&format!("{version}+{mode_name}"));
-    let online = Arc::new(Online::new(&player.name, built, mode, outside, session, keyring, records));
+    let log = Log::new(note);
+    let records = records_at(set(SDK_RECORDS_VAR), set(RECORDS_VAR));
+    let opened = Infinity::open(settings(&folder, records.as_deref(), log.clone()));
+    write_notes(game);
+    let inf = opened.ok_or("Infinity could not start")?;
+    let records = records.map(|url| Records::new(&url, log));
+    let online = Arc::new(Online::new(inf, mode, Arc::new(Real(network)), records));
     if !game.provide(online.clone(), online::PATIENCE) {
         return Err("another mod carries the game's rooms already".into());
     }
-    game.log(&format!("playing online on Infinity as {}, version {version}, {mode_name}", player.name));
-    menus(game, &online);
-    ranked(game);
+    if online.name().is_empty() {
+        game.log("nobody is signed in to Infinity: the game plays on the local network");
+    } else {
+        if !game.set_player_name(online.name()) {
+            game.log_as(Level::Warning, "the game did not take the Infinity gamertag as the player's name");
+        }
+        let version = env!("CARGO_PKG_VERSION");
+        game.log(&format!("playing online on Infinity as {}, version {version}, {mode_name}", online.name()));
+    }
+    let friends = menus(game, &online, &folder);
+    ranked(game, &online);
     scoreboards(game, &online);
-    let join = std::env::var(JOIN_VAR).ok().and_then(|c| listing::read_code(&c));
-    let joining = Arc::new(Mutex::new(join));
+    let menus = RefCell::new(Menus { online, friends, folder, since: None, asked: false, page: String::new() });
     game.after(events::FRAME, move |_| write_notes(game));
-    game.after(events::MENU_DRAW, move |_| draw(game, &online, &joining));
+    game.after(events::MENU_DRAW, move |_| menus.borrow_mut().draw(game));
     Ok(())
 }
 
+/// What the players' games call a match.
+fn match_id() -> [u8; 16] {
+    let mut id = [0; 16];
+    getrandom::fill(&mut id).expect("the system gives random numbers");
+    id
+}
 /// Lets a Ranked Match begin once two players are ready. The game waits for half of the room's places, four of eight:
 /// more than there may be on Infinity at one time, and leaderboards come only of ranked matches.
-fn ranked(game: Game) {
+fn ranked(game: Game, online: &Arc<Online>) {
+    if online.name().is_empty() {
+        // On the local network the game keeps its own rules.
+        return;
+    }
     let hooked = game.hook(CVAR_INT, 0, move |call| {
         // There it must be asked for that setting, or this is another build of the game.
         let asked = RANKED_READY.contains(&call.caller()) && game.text_at(call.int(0) as u32) == "sv_maxclients";
@@ -243,11 +218,11 @@ fn scoreboards(game: Game, online: &Arc<Online>) {
         let line_of = |p| {
             let ((score, deaths), name) = (game.score(p)?, game.player_name(p));
             let l = scoreboard::Line { name, kills: number(score), deaths: number(deaths) };
-            account::name_ok(&l.name).then_some(l)
+            infinity::account::name_ok(&l.name).then_some(l)
         };
         let playing = players.into_iter().filter(|&p| game.team(p) != "spectator");
         let lines = playing.filter_map(line_of).take(scoreboard::MOST_LINES).collect();
-        let board = Board { id: line::random(), lines };
+        let board = Board { id: match_id(), lines };
         if !board.parts().iter().all(|part| game.send_to_player(NOBODY, part)) {
             game.log_as(Level::Warning, "the match's final scoreboard did not reach every player");
         }
@@ -267,16 +242,19 @@ fn scoreboards(game: Game, online: &Arc<Online>) {
     }
 }
 
-/// The invitation menus, and the commands their buttons run.
-fn menus(game: Game, online: &Arc<Online>) {
+/// The friends the invitation menu last showed, in its order.
+type Shown = Arc<Mutex<Vec<String>>>;
+
+/// The mod's menus, and the commands their buttons run.
+fn menus(game: Game, online: &Arc<Online>, folder: &Path) -> Shown {
     if !game.replace_file(MENUS, include_bytes!("../menus/infinity.menu")) || !game.add_menu_file(MENUS) {
-        game.log_as(Level::Warning, "the invitation menus could not be added");
+        game.log_as(Level::Warning, "the mod's menus could not be added");
     }
-    let shown: Arc<Mutex<Vec<String>>> = Arc::default();
+    let shown = Shown::default();
     let (o, friends) = (online.clone(), shown.clone());
     game.command("infinity_invite", move |line| {
         let which = line.split_whitespace().nth(1).unwrap_or_default();
-        let friends = friends.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let friends = lock(&friends).clone();
         match which.parse::<usize>().ok().and_then(|n| friends.get(n)) {
             Some(name) => o.send_invitation(vec![name.clone()]),
             None if which == "all" => o.send_invitation(Vec::new()),
@@ -285,39 +263,103 @@ fn menus(game: Game, online: &Arc<Online>) {
     });
     let o = online.clone();
     game.command("infinity_accept", move |_| {
-        let code = game.variable_text("ui_infinity_invitation_code");
-        if let Some(code) = listing::read_code(&code) {
-            join(game, &o, &code);
+        let room = game.variable_text("ui_infinity_invitation_code");
+        if !room.is_empty() {
+            // The game searches as for a Player Match, and finds that room alone.
+            note(&format!("joining the room of {room}"));
+            o.choose(&room);
+            game.open_menu("alreadyinprog_popup");
+            game.run("findandjoingame\n");
         }
     });
-    *INVITE_MENU.lock().unwrap_or_else(|e| e.into_inner()) = Some(shown);
-}
-
-/// The friends the invitation menu last showed, in its order.
-static INVITE_MENU: Mutex<Option<Arc<Mutex<Vec<String>>>>> = Mutex::new(None);
-
-/// Into the room with this code: the game searches as for a Player Match, and finds that room alone.
-fn join(game: Game, online: &Online, code: &str) {
-    note(&format!("joining room {code}"));
-    online.choose(code);
-    game.open_menu("alreadyinprog_popup");
-    game.run("findandjoingame\n");
+    let o = online.clone();
+    game.command("infinity_signin", move |_| o.sign_in());
+    let o = online.clone();
+    game.command("infinity_signin_cancel", move |_| o.sign_in_cancel());
+    let o = online.clone();
+    game.command("infinity_signout", move |_| o.sign_out());
+    let file = folder.join(DO_NOT_ASK);
+    game.command("infinity_signin_never", move |_| {
+        if let Err(e) = std::fs::write(&file, "") {
+            note(&format!("{}: {e}", file.display()));
+        }
+    });
+    shown
 }
 
 /// The lines for the log since the last time, on the game's main thread: in a match each frame, on the menus each
 /// picture of them.
 fn write_notes(game: Game) {
-    for line in std::mem::take(&mut *NOTES.lock().unwrap_or_else(|e| e.into_inner())) {
+    for line in std::mem::take(&mut *lock(&NOTES)) {
         game.log(&line);
     }
 }
 
-/// On the menus: whose work this is built on, the last word for the player, the friends to invite, a friend's
-/// invitation, and the room the Infinity Launcher wants the game in.
-fn draw(game: Game, online: &Online, joining: &Mutex<Option<String>>) {
-    online.on_menus();
-    write_notes(game);
-    if let Some(friends) = online.take_inviting() {
+/// What the mod does with the game's menus.
+struct Menus {
+    online: Arc<Online>,
+    friends: Shown,
+    folder: PathBuf,
+    /// When they first showed, and whether the player was asked to sign in since.
+    since: Option<Instant>,
+    asked: bool,
+    /// The page of the sign-in that the menu shows. Empty: it is not open.
+    page: String,
+}
+
+impl Menus {
+    /// On the menus: whose work this is built on, the last word for the player, the sign-in, the friends to invite, a
+    /// friend's invitation, and the room the Infinity Launcher wants the game in.
+    fn draw(&mut self, game: Game) {
+        self.online.on_menus();
+        write_notes(game);
+        self.sign_in(game);
+        if let Some(friends) = self.online.take_inviting() {
+            self.invite(game, friends);
+        }
+        if self.settled() {
+            self.invitation(game);
+        }
+        game.text(CREDIT, 634.0, 474.0, 8.0, Align::Right, Color::new(0.75, 0.75, 0.75, 0.8));
+        let word = match &mut *lock(&STATUS) {
+            Some((text, since)) => (since.get_or_insert_with(Instant::now).elapsed() < SHOWN).then(|| text.clone()),
+            None => None,
+        };
+        if let Some(text) = word {
+            let shown = format!("Infinity: {text}");
+            game.text(&shown, 634.0, 462.0, 10.0, Align::Right, Color::new(1.0, 0.85, 0.4, 1.0));
+        }
+    }
+
+    /// Whether the menus have been there for a moment.
+    fn settled(&mut self) -> bool {
+        self.since.get_or_insert_with(Instant::now).elapsed() > SETTLED
+    }
+
+    fn sign_in(&mut self, game: Game) {
+        match self.online.take_signing() {
+            Some(Signing::Page { url, code }) => {
+                game.set_variable("ui_infinity_page", &url);
+                game.set_variable("ui_infinity_code", &format!("Code: {code}"));
+                if self.page.is_empty() {
+                    game.open_menu("infinity_page");
+                }
+                self.page = url;
+            }
+            Some(Signing::Over) if !std::mem::take(&mut self.page).is_empty() => {
+                game.close_menu("infinity_page");
+            }
+            _ => {}
+        }
+        if !self.asked && self.settled() && self.online.signed_out() {
+            self.asked = true;
+            if !self.folder.join(DO_NOT_ASK).exists() {
+                game.open_menu("infinity_signin");
+            }
+        }
+    }
+
+    fn invite(&self, game: Game, friends: Vec<String>) {
         let shown: Vec<String> = friends.into_iter().take(FRIENDS_SHOWN).collect();
         for n in 0..FRIENDS_SHOWN {
             game.set_variable(&format!("ui_infinity_friend{n}"), shown.get(n).map_or("", String::as_str));
@@ -325,33 +367,29 @@ fn draw(game: Game, online: &Online, joining: &Mutex<Option<String>>) {
         game.set_variable("ui_infinity_friends", &shown.len().to_string());
         let title = if shown.is_empty() { "No friends on Infinity yet" } else { "Invite friends to this room" };
         game.set_variable("ui_infinity_friends_title", title);
-        if let Some(menu) = INVITE_MENU.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            *menu.lock().unwrap_or_else(|e| e.into_inner()) = shown;
-        }
+        *lock(&self.friends) = shown;
         game.open_menu("infinity_friends");
     }
-    // The Infinity Launcher's room, once the menus have settled, and as a friend's invitation would be: the player says
-    // whether to join.
-    static MENUS_SINCE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    let settled = MENUS_SINCE.get_or_init(Instant::now).elapsed() > LAUNCHER_AFTER;
-    let launcher = if settled { joining.lock().unwrap_or_else(|e| e.into_inner()).take() } else { None };
-    let asked = match launcher {
-        Some(code) => Some((format!("Join room {code}, as the Infinity Launcher asks?"), code)),
-        None => online.take_invitation().map(|i| (format!("{} invites you to play", i.from), i.code)),
-    };
-    if let Some((words, code)) = asked {
-        game.set_variable("ui_infinity_invitation", &words);
-        game.set_variable("ui_infinity_invitation_code", &code);
-        game.open_menu("infinity_invite");
+
+    /// The Infinity Launcher's room comes as a friend's invitation does: the player says whether to join.
+    fn invitation(&self, game: Game) {
+        let asked = match self.online.take_offered() {
+            Some(room) => Some((offer(&room), room)),
+            None => self.online.take_invitation().map(|i| (format!("{} invites you to play", i.from), i.id)),
+        };
+        if let Some((words, room)) = asked {
+            game.set_variable("ui_infinity_invitation", &words);
+            game.set_variable("ui_infinity_invitation_code", &room);
+            game.open_menu("infinity_invite");
+        }
     }
-    game.text(CREDIT, 634.0, 474.0, 8.0, Align::Right, Color::new(0.75, 0.75, 0.75, 0.8));
-    let word = match &mut *STATUS.lock().unwrap_or_else(|e| e.into_inner()) {
-        Some((text, since)) => (since.get_or_insert_with(Instant::now).elapsed() < SHOWN).then(|| text.clone()),
-        None => None,
-    };
-    if let Some(text) = word {
-        let shown = format!("Infinity: {text}");
-        game.text(&shown, 634.0, 462.0, 10.0, Align::Right, Color::new(1.0, 0.85, 0.4, 1.0));
+}
+
+/// The question about a room chosen outside the game. Only a code means something to the player.
+fn offer(room: &str) -> String {
+    match infinity::listing::read_code(room) {
+        Some(code) => format!("Join room {code}, as the Infinity Launcher asks?"),
+        None => "Join the room you chose in the Infinity Launcher?".into(),
     }
 }
 
@@ -362,15 +400,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn addresses_of_identity_providers_compare_as_one() {
-        assert_eq!(canonical(" https://ID.infinitymp.dev/#identity"), IDENTITY);
-        assert_eq!(canonical("http://127.0.0.1:7999/"), "http://127.0.0.1:7999");
-        assert_eq!(clean("  a\u{7}b  ", 10), "ab");
+    fn the_records_server_is_the_games_own_unless_told() {
+        let of = |sdk: Option<&str>, ours: Option<&str>| records_at(sdk.map(String::from), ours.map(String::from));
+        assert_eq!(of(None, None).as_deref(), Some(RECORDS));
+        assert_eq!(of(None, Some("http://127.0.0.1:7310")).as_deref(), Some("http://127.0.0.1:7310"));
+        assert_eq!(of(None, Some("Off")), None);
+        assert_eq!(of(Some("http://127.0.0.1:1"), Some("off")).as_deref(), Some("http://127.0.0.1:1"));
     }
 
     #[test]
-    fn a_build_is_its_version_and_mode() {
-        assert_ne!(build("0.1.0+classic"), build("0.1.0+uo"));
-        assert_eq!(build("0.1.0+uo"), build("0.1.0+uo"));
+    fn the_sdk_takes_the_games_settings() {
+        let s = settings(Path::new("."), Some(RECORDS), Log::default());
+        assert_eq!((s.records.as_str(), s.version.as_str()), (RECORDS, env!("CARGO_PKG_VERSION")));
+        assert!(infinity::app::AppKey::read(&s.app_key).is_ok_and(|a| a.id() == "friendsofduty"));
+    }
+
+    #[test]
+    fn a_room_is_offered_by_its_code() {
+        assert!(offer("k7q2m9xd").contains("K7Q2-M9XD"));
+        assert!(!offer("6f1c0b9e55").contains("6f1c"));
     }
 }

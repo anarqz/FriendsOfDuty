@@ -4,7 +4,7 @@
 //! The host's mod sends it to the others in the game's own commands, which arrive, in order, and hold at most 400
 //! bytes each: a scoreboard goes in parts.
 
-use crate::account::name_ok;
+use infinity::account::name_ok;
 
 /// The most players on a scoreboard: the most a room holds.
 pub const MOST_LINES: usize = 64;
