@@ -158,6 +158,8 @@ jobs:
           done
           # What the Infinity Launcher reads to list, install and start the game.
           cp ../infinity.json .
+          # Nor the address of a game server, in any program (the AppImage's were looked at as it was made).
+          python3 ../packaging/no_servers.py .
           sha256sum ./* > SHA256SUMS
           cat SHA256SUMS
       - name: Make it a draft, and make sure every file is in it

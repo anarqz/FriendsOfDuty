@@ -40,6 +40,7 @@ ln -s friends-of-duty.png "$root/.DirIcon"
 cp LICENSE "$root/"
 chmod 755 "$root/AppRun" "$root"/usr/bin/*
 
+python3 packaging/no_servers.py "$root"
 mksquashfs "$root" "$work/files" -root-owned -noappend -no-progress -quiet -comp zstd -mkfs-time 0 >/dev/null
 out=target/FriendsOfDuty-x86_64.AppImage
 cat "$runtime" "$work/files" >"$work/out"
