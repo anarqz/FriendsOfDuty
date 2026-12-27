@@ -12,6 +12,7 @@
   moved. Players who come over either are in the same matches and on the same boards.
 
 Settings, setups and pictures stay as they are.
+
 ## 0.2.0
 
 - Online play is on the Infinity SDK now, with Infinity's official addresses. **Everybody in a room needs 0.2.0**: rooms
