@@ -33,6 +33,10 @@ It is turned on like any mod, in the player's `user/mods.json`:
 or for one run with `fod-game --mod <folder of this mod>`. Its library, `fod_infinity.dll` or `libfod_infinity.so`,
 goes in this folder or beside the game.
 
+The menus have no page of their own for the account yet. To sign out, sign out in the Infinity Launcher, or start the
+game once with `fod-game --command "10:infinity_signout"`. To be asked again after "Do not ask again", delete
+`user/mods/infinity/do-not-ask`.
+
 While a player is on Infinity, only players on Infinity can be found or come in: the local network is not searched, and
 nothing reaches the game that did not come on a line.
 
@@ -72,8 +76,9 @@ when its players agree on it:
    menus: "This match didn't count: its final score couldn't be confirmed." That is so whether the others gave other
    numbers or too few of them reported.
 
-So a game changed to report more kills for its own player gains nothing. The host's game keeps the score, as it always
-did, so a host's game changed to give everybody the same false numbers would still be believed. The server keeps the
+So a game changed to report more kills for its own player alone does not get them. It is no proof against players who
+work together: in a match of two, two accounts that report the same false numbers are believed. So is a host's game that
+gives everybody false numbers, as the host's game keeps the score, as it always did. The server keeps the
 scoreboards in memory only, until a few minutes after the match is decided, and adds what counted to each career: no
 more than 500 kills or deaths from one match. The game's Leaderboards menu reads the careers back: everybody, the
 player's friends, and the player's own place.

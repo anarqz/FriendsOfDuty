@@ -1,4 +1,3 @@
-<!-- For the owner to read, change and approve: the part of the network's privacy text that is about this game. -->
 ## Friends of Duty
 
 When you play a ranked match of Friends of Duty online, its records server keeps, under your gamertag, your career as
