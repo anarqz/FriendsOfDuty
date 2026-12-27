@@ -131,9 +131,29 @@ impl Identity {
     }
 }
 
+/// Beholder's list names a game's records server from the page of its app. There are no apps here.
+fn tell_records(list: axum::Router, named: Arc<Mutex<Option<String>>>) -> axum::Router {
+    use axum::response::{IntoResponse, Response};
+    list.layer(axum::middleware::from_fn(move |r: axum::extract::Request, next: axum::middleware::Next| {
+        let records = lock(&named).clone().filter(|_| r.uri().path().ends_with("/listings"));
+        async move {
+            let answer = next.run(r).await;
+            let Some(records) = records.filter(|_| answer.status().is_success()) else { return answer };
+            let (mut head, body) = answer.into_parts();
+            let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+            let mut v: Value = serde_json::from_slice(&body).unwrap();
+            v["records"] = records.into();
+            head.headers.remove(axum::http::header::CONTENT_LENGTH);
+            Response::from_parts(head, v.to_string()).into_response()
+        }
+    }))
+}
+
 pub struct Network {
     identity: Arc<Identity>,
     beholder: String,
+    /// What the list says of the game's records server. None: nothing at all, as a Beholder from before it could.
+    named: Arc<Mutex<Option<String>>>,
     pub folder: tempfile::TempDir,
     _run: tokio::runtime::Runtime,
 }
@@ -161,11 +181,13 @@ impl Network {
         let games = include_str!("../../../../deploy/infinity/beholder-game.toml");
         let games = beholder::games_from_toml(games).unwrap();
         let state = beholder_core::http::AppState::new(games, false, beholder_core::http::system_clock());
-        let app = beholder_core::http::router(state).into_make_service_with_connect_info::<SocketAddr>();
+        let named = Arc::<Mutex<Option<String>>>::default();
+        let app = tell_records(beholder_core::http::router(state), named.clone());
+        let app = app.into_make_service_with_connect_info::<SocketAddr>();
         let l = run.block_on(tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))).unwrap();
         let beholder = format!("http://{}", l.local_addr().unwrap());
         run.spawn(async move { axum::serve(l, app).await });
-        Network { identity, beholder, folder: tempfile::tempdir().unwrap(), _run: run }
+        Network { identity, beholder, named, folder: tempfile::tempdir().unwrap(), _run: run }
     }
 
     /// The game's own records server, with nobody on it yet. Its address.
@@ -177,6 +199,11 @@ impl Network {
         let app = fod_records::App::new(store, &url, self.identity(), keys).unwrap();
         std::thread::spawn(move || fod_records::serve(app, l, std::future::pending()));
         url
+    }
+
+    /// What the list says of the records server from now on; empty: that there is none.
+    pub fn name_records(&self, address: &str) {
+        *lock(&self.named) = Some(address.into());
     }
 
     pub fn identity(&self) -> &str {
@@ -242,6 +269,10 @@ impl World {
 
     pub fn noted(&self, word: &str) -> bool {
         lock(&self.notes).iter().any(|t| t.contains(word))
+    }
+
+    pub fn times_noted(&self, word: &str) -> usize {
+        lock(&self.notes).iter().filter(|t| t.contains(word)).count()
     }
 
     pub fn ends(&self) -> Vec<bool> {
@@ -341,7 +372,8 @@ pub struct Other {
     pub name: Option<&'static str>,
     pub version: Option<&'static str>,
     pub united_offensive: bool,
-    pub records: Option<String>,
+    /// The records server they set. Otherwise it is the one in the list.
+    pub records: String,
 }
 
 impl Player {
@@ -365,12 +397,13 @@ impl Player {
             folder: computer.clone(),
             identity: network.identity().into(),
             beholder: network.beholder.clone(),
-            accounts: Some(computer),
+            accounts: Some(computer.clone()),
             log: log.clone(),
             ..Settings::default()
         });
         let mode = if other.united_offensive { room::UNITED_OFFENSIVE } else { room::CLASSIC };
-        let records = other.records.map(|url| Records::new(&url, log));
+        let game = "friendsofduty";
+        let records = Some(Records::new(&other.records, &network.beholder, game, &computer, log));
         let online = Arc::new(Online::new(inf.unwrap(), mode, world.clone(), records));
         assert_eq!(online.name(), name, "the name is there at once");
         let shown = other.name.unwrap_or(if name.is_empty() { "Soldier-1" } else { name });

@@ -31,7 +31,7 @@ Players meet only with the same version and the same mode (classic or United Off
 ## Leaderboards
 
 The game has one board, `kills`, kept from ranked matches: the kills of a whole career, with the deaths beside them. The
-mod names the server that keeps it, Friends of Duty's own (`crates/fod-records`), and a plugin may be told another. That
+mod names no server for it: the network knows that it is Friends of Duty's own (`crates/fod-records`). That
 server shows the board to any plugin, but takes no results from one yet, only from `mods/infinity`: with this mod, what
 is played does not change a career there. The Infinity SDK's records server takes them, set up like this:
 

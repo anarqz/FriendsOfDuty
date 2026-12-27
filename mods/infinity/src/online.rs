@@ -11,9 +11,10 @@
 //!
 //! How this stands between the two follows the SDK's own `infinity-netplay` (MIT, Copyright (c) 2026 anarqz).
 
-use crate::records::{Outcome, Records};
+use crate::held::Match;
+use crate::records::{No, Outcome, Place, Records};
 use crate::room::{self, DATA};
-use crate::scoreboard::{self, Board};
+use crate::scoreboard::Board;
 use fod_plugin::rooms::{Address, Inbound, Provider, ROOM_HIDDEN, Room, ScoreAnswer, ScoreAsk};
 use infinity::listing::{Kind, Listing};
 use infinity::rooms::{Came, Event, HOST, Info, PLAYERS, Stage, stand_in, stands_for};
@@ -58,6 +59,9 @@ const BOARD_FRESH: Duration = Duration::from_secs(120);
 /// How often, and for how long, the leaderboards are asked what became of the player's line in a match.
 const VERDICT_EVERY: Duration = Duration::from_secs(4);
 const VERDICT_FOR: Duration = Duration::from_secs(180);
+/// A report that did not get through goes again after [`VERDICT_EVERY`], and then less and less often, up to this: the server
+/// waits 90 seconds for the others' once it has the first.
+const REPORT_EVERY: Duration = Duration::from_secs(60);
 /// What the player is told when a match they played does not count. It is true either way: the others gave other
 /// numbers, or too few of them reported.
 pub const DID_NOT_COUNT: &str = "This match didn't count: its final score couldn't be confirmed.";
@@ -159,13 +163,31 @@ struct Sent {
     why: String,
 }
 
-/// A match reported, while the player waits to hear what became of it.
+/// A match to report, and then to hear of what became of it.
 struct Awaited {
-    id: String,
-    /// Its board and lines, until the player's pass is there to send them with.
-    report: Option<(u32, Vec<scoreboard::Line>)>,
+    of: Match,
+    /// It was played before the game last started.
+    old: bool,
+    /// Since when the server has the report.
+    sent: Option<Instant>,
+    /// It is being asked.
+    asked: bool,
     next: Instant,
-    until: Instant,
+    misses: u32,
+}
+
+impl Awaited {
+    fn new(of: Match, old: bool) -> Awaited {
+        Awaited { of, old, sent: None, asked: false, next: Instant::now(), misses: 0 }
+    }
+
+    /// It did not work this time. Whether that is news.
+    fn again(&mut self) -> bool {
+        self.asked = false;
+        self.next = Instant::now() + (VERDICT_EVERY * (1 << self.misses.min(4))).min(REPORT_EVERY);
+        self.misses += 1;
+        self.misses == 1
+    }
 }
 
 #[derive(Default)]
@@ -205,7 +227,7 @@ struct State {
     tickets: u32,
     /// The last match's final scoreboard, and when it came: reported when the game records the match.
     final_board: Option<(Board, Instant)>,
-    awaited: Option<Awaited>,
+    awaited: Vec<Awaited>,
 }
 
 impl State {
@@ -246,7 +268,13 @@ impl Online {
     pub fn new(inf: Infinity, mode: u8, outside: Arc<dyn Outside>, records: Option<Records>) -> Self {
         let me = inf.me();
         let name = if me.sign == Sign::In { me.name } else { String::new() };
-        let state = Mutex::new(State { local: name.is_empty(), ..State::default() });
+        // What no server took before the game last ended.
+        let held = records.iter().filter(|_| !name.is_empty()).flat_map(|r| r.held.of(&name));
+        let awaited: Vec<Awaited> = held.map(|m| Awaited::new(m, true)).collect();
+        if !awaited.is_empty() {
+            outside.note(&format!("matches kept for the leaderboards: {}", awaited.len()));
+        }
+        let state = Mutex::new(State { local: name.is_empty(), awaited, ..State::default() });
         Self { inf, name, mode, outside, records, state }
     }
 
@@ -774,7 +802,7 @@ impl Online {
 
     /// Reports the final scoreboard of the match the game records, if the player is on it. The game also records a
     /// match the player leaves, which has no final scoreboard: nothing is reported then.
-    fn report(&self, s: &mut State, board: u32) {
+    fn report(&self, s: &mut State, records: &Records, board: u32) {
         let fresh = s.final_board.take().filter(|(_, at)| at.elapsed() < BOARD_FRESH);
         let Some((b, _)) = fresh else {
             return self.outside.note("the match is recorded with no final scoreboard: it is not reported");
@@ -782,41 +810,66 @@ impl Online {
         if !b.lines.iter().any(|l| l.name.eq_ignore_ascii_case(&self.name)) {
             return self.outside.note("the player is not on the match's final scoreboard: it is not reported");
         }
-        let (id, now) = (b.id_text(), Instant::now());
-        self.outside.note(&format!("the match's final scoreboard goes to the leaderboards, as match {id}"));
-        s.awaited = Some(Awaited { id, report: Some((board, b.lines)), next: now, until: now + VERDICT_FOR });
+        let of = Match { id: b.id_text(), board, lines: b.lines, name: self.name.clone() };
+        self.outside.note(&format!("the match's final scoreboard goes to the leaderboards, as match {}", of.id));
+        // Until the server has it: nobody may know yet where that is, and the game may end first.
+        if let Err(why) = records.held.keep(&of) {
+            self.outside.note(&format!("the match is kept for as long as the game runs alone: {why}"));
+        }
+        s.awaited.push(Awaited::new(of, false));
     }
 
     fn leaderboards(&self, s: &mut State, now: Instant) {
         let Some(records) = &self.records else { return };
         for outcome in records.take() {
             match outcome {
-                Outcome::Scored(ticket, answer) => s.scores.entry(ticket).and_modify(|slot| slot.0 = Some(answer)),
-                Outcome::Verdict(id, answer) => {
-                    self.verdict(s, &id, answer);
-                    continue;
+                Outcome::Scored(ticket, answer, word) => {
+                    s.scores.entry(ticket).and_modify(|slot| slot.0 = Some(answer));
+                    word.into_iter().for_each(|w| self.outside.tell(w));
                 }
+                Outcome::Verdict(id, answer) => self.verdict(s, records, &id, answer),
             };
         }
         // Answers the game no longer waits for.
         s.scores.retain(|_, (_, since)| now.duration_since(*since) < ABANDONED);
-        let Some(a) = &mut s.awaited else { return };
-        if now >= a.until {
-            self.outside.note("the leaderboards did not say in time what became of the match");
-            s.awaited = None;
-        } else if now >= a.next {
-            match self.inf.server_pass(&records.url) {
-                Got::Wait => {}
-                Got::Pass(pass) => {
-                    a.next = now + VERDICT_EVERY;
-                    match a.report.take() {
-                        Some((board, lines)) => records.report(&a.id, board, lines, &pass),
-                        None => records.verdict(&a.id, &pass),
-                    }
+        s.awaited.retain(|a| {
+            let over = a.sent.is_some_and(|at| now.duration_since(at) > VERDICT_FOR);
+            if over {
+                self.outside.note("the leaderboards did not say in time what became of the match");
+            }
+            !over
+        });
+        // One after the other.
+        let Some(n) = s.awaited.iter().position(|a| !a.asked && now >= a.next) else { return };
+        // Whoever else signed in reports none of this player's.
+        if s.local || !self.inf.me().name.eq_ignore_ascii_case(&self.name) {
+            s.awaited[n].next = now + VERDICT_EVERY;
+            return;
+        }
+        let at = match records.place() {
+            Place::At(at) => at,
+            Place::Unknown => {
+                s.awaited[n].next = now + Duration::from_millis(500);
+                return;
+            }
+            Place::Nowhere => {
+                let a = s.awaited.remove(n);
+                records.held.done(&a.of.id);
+                return self.outside.note("a match is not reported: this game has no leaderboards");
+            }
+        };
+        let a = &mut s.awaited[n];
+        match self.inf.server_pass(&at) {
+            Got::Wait => {}
+            Got::Pass(pass) => {
+                a.asked = true;
+                match a.sent {
+                    None => records.report(&at, &a.of.id, a.of.board, a.of.lines.clone(), &pass),
+                    Some(_) => records.verdict(&at, &a.of.id, &pass),
                 }
-                // It is asked for again: the server waits a while for everybody's report.
-                Got::Failed(_, why) => {
-                    a.next = now + VERDICT_EVERY;
+            }
+            Got::Failed(_, why) => {
+                if a.again() {
                     self.outside.note(&format!("no pass for the leaderboards: {why}"));
                 }
             }
@@ -824,21 +877,45 @@ impl Online {
     }
 
     /// The leaderboards' word on the player's line in a match.
-    fn verdict(&self, s: &mut State, id: &str, answer: Result<serde_json::Value, String>) {
-        if s.awaited.as_ref().is_none_or(|a| a.id != id) {
-            return;
+    fn verdict(&self, s: &mut State, records: &Records, id: &str, answer: Result<serde_json::Value, No>) {
+        let Some(n) = s.awaited.iter().position(|a| a.of.id == id) else { return };
+        let a = &mut s.awaited[n];
+        let v = match answer {
+            Err(no) if no.later => {
+                if a.again() {
+                    let kept = if a.sent.is_none() { ": the match is kept, and reported later" } else { "" };
+                    self.outside.note(&format!("{}{kept}", no.why));
+                }
+                return;
+            }
+            answer => answer,
+        };
+        if a.sent.is_none() {
+            // The server has it, or will never take it.
+            records.held.done(id);
+            a.sent = Some(Instant::now());
         }
-        match answer {
-            Err(why) => self.outside.note(&format!("what became of the match on the leaderboards is not known: {why}")),
+        match v {
+            Err(no) => {
+                self.outside.note(&format!("what became of the match on the leaderboards is not known: {}", no.why));
+            }
             Ok(v) => match v["state"].as_str().unwrap_or_default() {
-                "waiting" => return,
+                // The player no longer waits for this one, and there may be many.
+                "waiting" if a.old => self.outside.note("a kept match is reported"),
+                "waiting" => {
+                    (a.asked, a.misses, a.next) = (false, 0, Instant::now() + VERDICT_EVERY);
+                    return;
+                }
                 "counted" => {
                     let (kills, deaths, rank) = (&v["kills"], &v["deaths"], &v["rank"]);
                     self.outside.note(&format!("the match counts: {kills} kills and {deaths} deaths, rank {rank}"));
                 }
                 "refused" => {
                     self.outside.note("the match does not count: its final score could not be confirmed");
-                    self.outside.tell(DID_NOT_COUNT);
+                    // Of one from another day the player would not know which it is.
+                    if !a.old {
+                        self.outside.tell(DID_NOT_COUNT);
+                    }
                 }
                 other => {
                     let other = clean(other, 40);
@@ -846,7 +923,7 @@ impl Online {
                 }
             },
         }
-        s.awaited = None;
+        s.awaited.remove(n);
     }
 }
 
@@ -1012,7 +1089,7 @@ impl Provider for Online {
         let ticket = s.tickets;
         s.scores.insert(ticket, (None, Instant::now()));
         if let ScoreAsk::Record { board, .. } = &ask {
-            self.report(&mut s, *board);
+            self.report(&mut s, records, *board);
         }
         records.ask(ticket, ask, &self.name);
         Some(ticket)

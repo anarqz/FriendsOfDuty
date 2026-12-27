@@ -7,6 +7,7 @@
 //! own leaderboards ([`records`], [`scoreboard`]).
 
 mod browser;
+pub mod held;
 pub mod online;
 pub mod records;
 pub mod room;
@@ -27,9 +28,8 @@ use std::time::{Duration, Instant};
 
 /// This game on Infinity. Everybody may know it.
 pub const APP_ID: &str = "app_friendsofduty_9e6f577d5459619c3a48b254";
-/// Friends of Duty's own leaderboards (`fod-records`), and the setting for others ("off": none). What the SDK's own
-/// setting names goes before both.
-pub const RECORDS: &str = "https://friendsofduty.infinitymp.dev";
+/// The setting for another records server than the one that Infinity names for this game ("off": none). What the SDK's own
+/// setting names goes before it.
 const RECORDS_VAR: &str = "FOD_RECORDS";
 const SDK_RECORDS_VAR: &str = "INFINITY_RECORDS";
 /// Another list of rooms, as this mod called the setting before it had the SDK's.
@@ -113,13 +113,18 @@ fn set(name: &str) -> Option<String> {
     std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
-/// The records server's address. None: there is to be none.
+/// The records server's address that was set, or nothing for the one Infinity names. None: there is to be none.
 fn records_at(sdk: Option<String>, ours: Option<String>) -> Option<String> {
     match (sdk, ours) {
         (Some(url), _) => Some(url),
         (None, Some(off)) if off.eq_ignore_ascii_case("off") => None,
-        (None, ours) => Some(ours.unwrap_or_else(|| RECORDS.into())),
+        (None, ours) => Some(ours.unwrap_or_default()),
     }
+}
+
+/// What Infinity's lists call the game.
+fn game_id() -> String {
+    infinity::app::AppKey::read(APP_ID).map_or_else(|_| APP_ID.into(), |a| a.id().into())
 }
 
 /// What the SDK is opened with.
@@ -144,10 +149,12 @@ fn load(game: Game) -> Result<(), String> {
     };
     let log = Log::new(note);
     let records = records_at(set(SDK_RECORDS_VAR), set(RECORDS_VAR));
-    let opened = Infinity::open(settings(&folder, records.as_deref(), log.clone()));
+    let settings = settings(&folder, records.as_deref(), log.clone());
+    let beholder = settings.beholder.clone();
+    let opened = Infinity::open(settings);
     write_notes(game);
     let inf = opened.ok_or("Infinity could not start")?;
-    let records = records.map(|url| Records::new(&url, log));
+    let records = records.map(|named| Records::new(&named, &beholder, &game_id(), &folder, log));
     let online = Arc::new(Online::new(inf, mode, Arc::new(Real(network)), records));
     if !game.provide(online.clone(), online::PATIENCE) {
         return Err("another mod carries the game's rooms already".into());
@@ -400,9 +407,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_records_server_is_the_games_own_unless_told() {
+    fn the_records_server_is_the_one_infinity_names_unless_told() {
         let of = |sdk: Option<&str>, ours: Option<&str>| records_at(sdk.map(String::from), ours.map(String::from));
-        assert_eq!(of(None, None).as_deref(), Some(RECORDS));
+        assert_eq!(of(None, None).as_deref(), Some(""));
         assert_eq!(of(None, Some("http://127.0.0.1:7310")).as_deref(), Some("http://127.0.0.1:7310"));
         assert_eq!(of(None, Some("Off")), None);
         assert_eq!(of(Some("http://127.0.0.1:1"), Some("off")).as_deref(), Some("http://127.0.0.1:1"));
@@ -410,9 +417,9 @@ mod tests {
 
     #[test]
     fn the_sdk_takes_the_games_settings() {
-        let s = settings(Path::new("."), Some(RECORDS), Log::default());
-        assert_eq!((s.records.as_str(), s.version.as_str()), (RECORDS, env!("CARGO_PKG_VERSION")));
-        assert!(infinity::app::AppKey::read(&s.app_key).is_ok_and(|a| a.id() == "friendsofduty"));
+        let s = settings(Path::new("."), Some("https://mine.example.net"), Log::default());
+        assert_eq!((s.records.as_str(), s.version.as_str()), ("https://mine.example.net", env!("CARGO_PKG_VERSION")));
+        assert_eq!(game_id(), "friendsofduty");
     }
 
     #[test]

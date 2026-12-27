@@ -4,6 +4,7 @@ mod common;
 
 use common::{Network, Other, Player};
 use fod_infinity::online::Signing;
+use fod_infinity::records::{NO_BOARDS, NOT_FOUND};
 use fod_infinity::scoreboard::{Board, Line};
 use fod_net::room::Settings;
 use fod_net::{Event, Refusal};
@@ -234,23 +235,102 @@ fn a_sign_in_from_the_menus() {
     assert!(!new.online.search(2));
 }
 
+fn line(name: &str, kills: u16, deaths: u16) -> Line {
+    Line { name: name.into(), kills, deaths }
+}
+
+/// The match is over, and the game records it.
+fn record(p: &mut Player, id: u8, lines: Vec<Line>) -> ScoreAnswer {
+    p.online.final_board(Board { id: [id; 16], lines });
+    p.score(ScoreAsk::Record { board: 0, score: 1, info: vec![0; 64] })
+}
+
+const BEST: ScoreAsk = ScoreAsk::Range { board: 0, first: 1, count: 10 };
+
+/// The leaderboards, as the game's menu asks for them.
+fn boards(p: &mut Player) -> Vec<(String, i64, u8)> {
+    match p.score(BEST) {
+        ScoreAnswer::Rows { rows, .. } => rows.into_iter().flatten().map(|r| (r.name, r.score, r.info[3])).collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The matches kept on a player's computer, as text.
+fn kept(network: &Network, name: &str) -> String {
+    std::fs::read_to_string(network.folder.path().join(name).join("matches.json")).unwrap_or_default()
+}
+
+#[test]
+fn matches_wait_until_the_list_says_where_the_leaderboards_are() {
+    let network = Network::start();
+    let url = network.records();
+    // The list is one that says nothing of leaderboards.
+    let (mut ann, mut bob) = (Player::new(&network, "Ann"), Player::new(&network, "Bob"));
+    for id in [1, 2] {
+        for p in [&mut ann, &mut bob] {
+            let answer = record(p, id, vec![line("Ann", 5, 2), line("Bob", 2, 5)]);
+            assert_eq!(answer, ScoreAnswer::Failed);
+        }
+    }
+    // The menu says something sensible, and the match itself was nothing to say it for.
+    assert!(!ann.world.told("leaderboards"));
+    assert_eq!(ann.score(BEST), ScoreAnswer::Failed);
+    ann.told(NOT_FOUND);
+    // The game ends, and starts again: nothing is lost.
+    drop((ann, bob));
+    for name in ["Ann", "Bob"] {
+        assert!(kept(&network, name).contains(&"01".repeat(16)) && kept(&network, name).contains(&"02".repeat(16)));
+    }
+    let (mut ann, mut bob) = (Player::new(&network, "Ann"), Player::new(&network, "Bob"));
+    for p in [&mut ann, &mut bob] {
+        assert!(p.world.noted("matches kept for the leaderboards: 2"));
+        p.until("the list's silence", |p| p.world.noted("the list does not say it").then_some(()));
+    }
+    // One who plays under another name on this computer has none of it.
+    let folder = network.folder.path();
+    std::fs::create_dir_all(folder.join("Zoe")).unwrap();
+    std::fs::copy(folder.join("Ann").join("matches.json"), folder.join("Zoe").join("matches.json")).unwrap();
+    let zoe = Player::new(&network, "Zoe");
+    assert!(!zoe.world.noted("matches kept"));
+    // Now the list says it.
+    network.name_records(&url);
+    for p in [&mut ann, &mut bob] {
+        p.until("both reports", |p| {
+            let done = p.world.times_noted("a kept match is reported") + p.world.times_noted("the match counts");
+            (done == 2).then_some(())
+        });
+    }
+    // The server decides them a moment after the last report.
+    let (end, both) = (Instant::now() + Duration::from_secs(20), [("Ann".into(), 10, 4), ("Bob".into(), 4, 10)]);
+    while boards(&mut bob) != both {
+        assert!(Instant::now() < end, "they do not count");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(kept(&network, "Ann") + &kept(&network, "Bob"), "", "nothing is reported twice");
+    assert!(kept(&network, "Zoe").contains("Ann"), "nor by somebody else");
+}
+
+#[test]
+fn a_game_without_leaderboards_says_so() {
+    let network = Network::start();
+    network.name_records("");
+    let mut ann = Player::new(&network, "Ann");
+    assert_eq!(record(&mut ann, 1, vec![line("Ann", 5, 2), line("Bob", 2, 5)]), ScoreAnswer::Failed);
+    ann.until("the end of it", |p| p.world.noted("a match is not reported").then_some(()));
+    assert_eq!(kept(&network, "Ann"), "");
+    assert_eq!(ann.score(BEST), ScoreAnswer::Failed);
+    ann.told(NO_BOARDS);
+}
+
 #[test]
 fn a_ranked_match_counts() {
     let network = Network::start();
     let url = network.records();
-    let with = || Other { records: Some(url.clone()), ..Other::default() };
+    let with = || Other { records: url.clone(), ..Other::default() };
     let (mut ann, mut bob) = (Player::with(&network, "Ann", with()), Player::with(&network, "Bob", with()));
-    let line = |name: &str, kills, deaths| Line { name: name.into(), kills, deaths };
     let play = |p: &mut Player, id: u8, lines: Vec<Line>| {
-        p.online.final_board(Board { id: [id; 16], lines });
-        let answer = p.score(ScoreAsk::Record { board: 0, score: 1, info: vec![0; 64] });
+        let answer = record(p, id, lines);
         assert!(matches!(answer, ScoreAnswer::Recorded { .. }), "{answer:?}");
-    };
-    let boards = |p: &mut Player| match p.score(ScoreAsk::Range { board: 0, first: 1, count: 10 }) {
-        ScoreAnswer::Rows { rows, .. } => {
-            rows.into_iter().flatten().map(|r| (r.name, r.score, r.info[3])).collect::<Vec<_>>()
-        }
-        other => panic!("{other:?}"),
     };
     assert!(boards(&mut ann).is_empty());
     for p in [&mut ann, &mut bob] {

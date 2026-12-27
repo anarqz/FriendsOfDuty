@@ -2,6 +2,9 @@
 
 ## Next
 
+- The game finds its leaderboards in Infinity's list, so their server can move without a new version.
+- A match that could not be reported is kept, also when the game is closed, and reported later. The leaderboards' page says
+  so when they cannot be found.
 - For whoever runs the records server: `--also-url` names another public address of it, such as the one it had before it
   moved. Players who come over either are in the same matches and on the same boards.
 

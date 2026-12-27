@@ -45,7 +45,7 @@ nothing reaches the game that did not come on a line.
 | `INFINITY_ACCOUNTS_DIR` | Another folder for the sign-in (the Launcher uses the same one) |
 | `INFINITY_IDENTITY` | Another Identity service, such as one on this computer |
 | `INFINITY_BEHOLDER`, or as before `FOD_BEHOLDER` | Another list of rooms |
-| `INFINITY_RECORDS`, or as before `FOD_RECORDS` | Another records server; `FOD_RECORDS=off` for none |
+| `INFINITY_RECORDS`, or as before `FOD_RECORDS` | Another records server than the one in Infinity's list; `FOD_RECORDS=off` for none |
 | `INFINITY_PLAY`, or as before `FOD_INFINITY_JOIN` | A room's code: the game offers to join it once its menus show |
 | `NPLN_NO_BROWSER=1` | Never open a page: the menus still show its address and the code |
 
@@ -75,6 +75,12 @@ when its players agree on it:
 4. Each mod asks what became of its player's line (`GET /v1/matches/<id>`). One that did not count says so on the
    menus: "This match didn't count: its final score couldn't be confirmed." That is so whether the others gave other
    numbers or too few of them reported.
+
+**Where that server is**, Infinity's list of the game says; no version has its address. While the list does not say it,
+or the server does not answer, the matches are kept in the mod's data folder (`matches.json`, for 30 days) and reported
+when it does, also after a restart; the leaderboards' page says so. Only the list's own word that the game has no
+leaderboards ends that. The server decides a match 90 seconds after its first report, so one that is reported late counts
+when enough of its other players' games report it at about that time too.
 
 So a game changed to report more kills for its own player alone does not get them. It is no proof against players who
 work together: in a match of two, two accounts that report the same false numbers are believed. So is a host's game that

@@ -1,5 +1,5 @@
-# Friends of Duty's leaderboards on Infinity: one SQLite file behind a TLS proxy (deploy/infinity/README.md). For a
-# server of your own, edit --url, and give the game FOD_RECORDS.
+# Friends of Duty's leaderboards on Infinity: one SQLite file behind a TLS proxy (deploy/infinity/README.md). Put
+# its own public address in --url. For a server of your own, give the game FOD_RECORDS too.
 [Unit]
 Description=Friends of Duty records (leaderboards)
 After=network-online.target
@@ -8,7 +8,7 @@ Wants=network-online.target
 [Service]
 User=friendsofduty
 Group=friendsofduty
-ExecStart=/usr/local/bin/fod-records --db /var/lib/friendsofduty/records.db --url https://friendsofduty.infinitymp.dev \
+ExecStart=/usr/local/bin/fod-records --db /var/lib/friendsofduty/records.db --url https://records.example.net \
     --bind 127.0.0.1:7310
 Environment=RUST_LOG=info
 Restart=on-failure
