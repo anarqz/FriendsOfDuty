@@ -18,13 +18,15 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// How long it is believed what the list said of the server, and that there is none.
+/// How long it is believed what the list said of the server.
 const KNOWN_FOR: Duration = Duration::from_secs(600);
-const NONE_FOR: Duration = Duration::from_secs(60);
-/// A list that does not say is asked again after this, and then less and less often, up to [`NONE_FOR`].
+/// A list that says there is none is asked again after this, and up to half as much more by chance: not all games at once.
+const NONE_FOR: Duration = Duration::from_secs(120);
+/// A list that does not say is asked again after this, and then less and less often, up to [`SILENT_FOR`].
 const AGAIN: Duration = Duration::from_secs(5);
+const SILENT_FOR: Duration = Duration::from_secs(60);
 /// What the player is told when they open the leaderboards, and nobody knows where those are or there are none.
-pub const NOT_FOUND: &str = "The leaderboards can't be found right now. Your matches are kept and sent later.";
+pub const NOT_FOUND: &str = "Leaderboards not found. Matches are kept and sent later, but late ones may not count.";
 pub const NO_BOARDS: &str = "There are no leaderboards for this game right now.";
 
 enum Job {
@@ -61,7 +63,7 @@ pub enum Place {
     At(String),
     /// Nobody said yet.
     Unknown,
-    /// Beholder itself says that the game has none.
+    /// Beholder itself says that the game has none. It may be wrong for a while, so nothing is given up for it.
     Nowhere,
 }
 
@@ -109,13 +111,13 @@ impl Finder {
             Ok(r) if says(&r) => {
                 let named = r.body["records"].as_str().map(infinity::base).filter(|a| self.good(a));
                 self.misses = 0;
-                named.map_or((Place::Nowhere, NONE_FOR), |a| (Place::At(a), KNOWN_FOR))
+                named.map_or_else(|| (Place::Nowhere, by_chance(NONE_FOR)), |a| (Place::At(a), KNOWN_FOR))
             }
             other => {
                 let asked_for = other.ok().and_then(|r| r.retry_after).unwrap_or_default();
-                let again = (AGAIN * (1 << self.misses.min(4))).max(asked_for).min(NONE_FOR);
+                let again = (AGAIN * (1 << self.misses.min(4))).max(asked_for).min(SILENT_FOR);
                 self.misses += 1;
-                (Place::Unknown, if known { NONE_FOR } else { again })
+                (Place::Unknown, if known { SILENT_FOR } else { again })
             }
         };
         self.next = now + wait;
@@ -123,7 +125,7 @@ impl Finder {
             self.place = place;
             match &self.place {
                 Place::At(at) => log.line(&format!("the leaderboards are at {at}")),
-                Place::Nowhere => log.line("the list says that this game has no leaderboards"),
+                Place::Nowhere => log.line("the list names no leaderboards that this game can use: matches are kept"),
                 Place::Unknown => {}
             }
         }
@@ -134,8 +136,14 @@ impl Finder {
 
     /// The server did not answer there: it may have moved.
     fn missed(&mut self) {
-        self.next = self.next.min(self.asked + NONE_FOR);
+        self.next = self.next.min(self.asked + SILENT_FOR);
     }
+}
+
+/// This, and up to half as much more.
+fn by_chance(least: Duration) -> Duration {
+    let chance = getrandom::u32().unwrap_or_default();
+    least + least.mul_f64(f64::from(chance) / f64::from(u32::MAX) / 2.0)
 }
 
 pub struct Records {
@@ -286,6 +294,7 @@ fn answered(reply: Result<Reply, String>) -> Result<Value, No> {
         Err(e) => Err(No { later: true, why: format!("the leaderboards cannot be reached: {e}") }),
     }
 }
+
 /// A row of the leaderboards, as the game keeps it: the kills are the score, and the deaths the first word kept
 /// beside it.
 fn row(r: &Value) -> Option<ScoreRow> {
@@ -393,8 +402,10 @@ mod tests {
         for none in [named(""), reply(404, json!({"error": {"code": "UNKNOWN_GAME"}}))] {
             f.heard(none, now, &log);
             assert_eq!(f.place, Place::Nowhere);
-            assert!(!f.due(after(59)) && f.due(after(60)));
+            assert!(!f.due(after(119)) && f.due(after(181)), "in minutes");
         }
+        let waits: std::collections::HashSet<Duration> = (0..20).map(|_| by_chance(NONE_FOR)).collect();
+        assert!(waits.len() > 1, "not all games at once");
         for odd in ["http://records.example.net", "http://127.0.0.1:80", "https://", "https://a/b", "https://a@b"] {
             f.heard(named(odd), now, &log);
             assert_eq!(f.place, Place::Nowhere, "{odd}");

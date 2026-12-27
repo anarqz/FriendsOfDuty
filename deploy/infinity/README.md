@@ -30,6 +30,7 @@ What runs for this game on Infinity, and where it comes from. How the game uses 
 
 The game does not have the records server's address: it reads it in Beholder's list of the game (`records` in
 `GET /v2/friendsofduty/listings`), which has it from the page of the game's app. `INFINITY_RECORDS` gives the game another
-one. A server of your own takes `--url` with its own public address: players' passes are made for it. Only `infinity.json`
+one. A server of your own takes `--url` with its own public address: players' passes are made for it. Write it, and each
+`--also-url`, in lower case and without a slash at the end, as the passes name it, or they are refused. Only `infinity.json`
 still names it (`rooms.records`), for Infinity Launchers that read it nowhere else. `packaging/no_servers.py` sees to it
 that no other file does.

@@ -6,6 +6,9 @@ To check a match, each player's game sends the server its final scoreboard: the 
 server holds that in memory only, until a few minutes after the match is decided, and never writes down who played
 with whom.
 
+Until a match is reported, the game keeps its final scoreboard (the gamertags, kills and deaths of everybody in it, and
+when it ended) in a file on your own computer only, for 30 days at most: what is older is deleted when the game starts.
+
 The leaderboards are public: anybody can see your place, your kills and your deaths. The database holds no IP
 addresses, e-mail addresses or sign-in data. Ask us for a copy of what is kept of you, or to have it deleted.
 

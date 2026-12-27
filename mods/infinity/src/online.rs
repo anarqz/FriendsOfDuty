@@ -848,14 +848,10 @@ impl Online {
         }
         let at = match records.place() {
             Place::At(at) => at,
-            Place::Unknown => {
+            // It waits, also when the list says that there are none: that may be a mistake.
+            Place::Unknown | Place::Nowhere => {
                 s.awaited[n].next = now + Duration::from_millis(500);
                 return;
-            }
-            Place::Nowhere => {
-                let a = s.awaited.remove(n);
-                records.held.done(&a.of.id);
-                return self.outside.note("a match is not reported: this game has no leaderboards");
             }
         };
         let a = &mut s.awaited[n];
@@ -892,7 +888,9 @@ impl Online {
         };
         if a.sent.is_none() {
             // The server has it, or will never take it.
-            records.held.done(id);
+            if let Err(why) = records.held.done(id, &self.name) {
+                self.outside.note(&format!("a match that was reported is still kept: {why}"));
+            }
             a.sent = Some(Instant::now());
         }
         match v {

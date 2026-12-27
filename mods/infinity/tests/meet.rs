@@ -260,6 +260,22 @@ fn kept(network: &Network, name: &str) -> String {
     std::fs::read_to_string(network.folder.path().join(name).join("matches.json")).unwrap_or_default()
 }
 
+/// Both report the two matches they have kept, and those count.
+fn reported(ann: &mut Player, bob: &mut Player) {
+    for p in [&mut *ann, &mut *bob] {
+        p.until("both reports", |p| {
+            let done = p.world.times_noted("a kept match is reported") + p.world.times_noted("the match counts");
+            (done == 2).then_some(())
+        });
+    }
+    // The server decides them a moment after the last report.
+    let (end, both) = (Instant::now() + Duration::from_secs(20), [("Ann".into(), 10, 4), ("Bob".into(), 4, 10)]);
+    while boards(bob) != both {
+        assert!(Instant::now() < end, "they do not count");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[test]
 fn matches_wait_until_the_list_says_where_the_leaderboards_are() {
     let network = Network::start();
@@ -294,34 +310,34 @@ fn matches_wait_until_the_list_says_where_the_leaderboards_are() {
     assert!(!zoe.world.noted("matches kept"));
     // Now the list says it.
     network.name_records(&url);
-    for p in [&mut ann, &mut bob] {
-        p.until("both reports", |p| {
-            let done = p.world.times_noted("a kept match is reported") + p.world.times_noted("the match counts");
-            (done == 2).then_some(())
-        });
-    }
-    // The server decides them a moment after the last report.
-    let (end, both) = (Instant::now() + Duration::from_secs(20), [("Ann".into(), 10, 4), ("Bob".into(), 4, 10)]);
-    while boards(&mut bob) != both {
-        assert!(Instant::now() < end, "they do not count");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    reported(&mut ann, &mut bob);
     assert_eq!(kept(&network, "Ann") + &kept(&network, "Bob"), "", "nothing is reported twice");
     assert!(kept(&network, "Zoe").contains("Ann"), "nor by somebody else");
 }
 
 #[test]
-fn a_game_without_leaderboards_says_so() {
+fn a_list_that_names_no_leaderboards_costs_no_match() {
     let network = Network::start();
-    network.name_records("");
-    let mut ann = Player::new(&network, "Ann");
-    assert_eq!(record(&mut ann, 1, vec![line("Ann", 5, 2), line("Bob", 2, 5)]), ScoreAnswer::Failed);
-    ann.until("the end of it", |p| p.world.noted("a match is not reported").then_some(()));
-    assert_eq!(kept(&network, "Ann"), "");
-    assert_eq!(ann.score(BEST), ScoreAnswer::Failed);
-    ann.told(NO_BOARDS);
+    let url = network.records();
+    // None at all, and then an address that no game takes: either may be a mistake.
+    for (id, named) in [(1, ""), (2, "http://records.example.net")] {
+        network.name_records(named);
+        for name in ["Ann", "Bob"] {
+            let mut p = Player::new(&network, name);
+            assert_eq!(record(&mut p, id, vec![line("Ann", 5, 2), line("Bob", 2, 5)]), ScoreAnswer::Failed);
+            assert_eq!(p.score(BEST), ScoreAnswer::Failed);
+            p.told(NO_BOARDS);
+            // For as long as the matches would have taken to go.
+            let end = Instant::now() + Duration::from_secs(2);
+            p.until("a while", |_| (Instant::now() > end).then_some(()));
+            assert_eq!(kept(&network, name).matches("\"match\"").count(), usize::from(id));
+        }
+    }
+    network.name_records(&url);
+    let (mut ann, mut bob) = (Player::new(&network, "Ann"), Player::new(&network, "Bob"));
+    reported(&mut ann, &mut bob);
+    assert_eq!(kept(&network, "Ann") + &kept(&network, "Bob"), "");
 }
-
 #[test]
 fn a_ranked_match_counts() {
     let network = Network::start();

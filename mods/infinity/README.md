@@ -78,9 +78,10 @@ when its players agree on it:
 
 **Where that server is**, Infinity's list of the game says; no version has its address. While the list does not say it,
 or the server does not answer, the matches are kept in the mod's data folder (`matches.json`, for 30 days) and reported
-when it does, also after a restart; the leaderboards' page says so. Only the list's own word that the game has no
-leaderboards ends that. The server decides a match 90 seconds after its first report, so one that is reported late counts
-when enough of its other players' games report it at about that time too.
+when it does, also after a restart; the leaderboards' page says so. So are they while the list says that the game has no
+leaderboards, which may be a mistake: it is asked again every two to three minutes. The server
+decides a match 90 seconds after its first report, so one that is reported late counts only when enough of its other
+players' games report it at about that time too.
 
 So a game changed to report more kills for its own player alone does not get them. It is no proof against players who
 work together: in a match of two, two accounts that report the same false numbers are believed. So is a host's game that
