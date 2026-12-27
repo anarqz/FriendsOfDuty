@@ -12,6 +12,8 @@
 - Careers and leaderboards go on as they were, and 0.1.2 and 0.2.0 share them.
 - The launcher finds updates again when GitHub's hourly limit is reached, also after a repository was moved.
 - The launcher keeps the mods that come with the game at its own version. Before, its updates replaced the programs only.
+  **Whoever updates from 0.1.2 in its own launcher** gets the mods when the new one first starts with a connection, and
+  meets players of 0.2.0 from then on.
 - The mod `netplay` tells a network's plugin which game this is and which server keeps its leaderboards.
 - For whoever runs the records server: it takes the players' passes with the Infinity SDK, on the same database, address
   and command line. It keeps a key of its own beside the database.

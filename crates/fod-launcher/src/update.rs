@@ -5,7 +5,7 @@
 
 use fod_update::{Job, Move, Release, Version};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 /// How far along an update is.
 pub enum Step {
@@ -24,6 +24,16 @@ pub enum Step {
     Trouble(String),
 }
 
+/// The mods that come with the game. An update brings the programs alone, and the launcher that came with them brings
+/// the rest.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Mods {
+    Fine,
+    Getting,
+    /// They are still an older version's, and why.
+    Old(String),
+}
+
 /// What the updater will be told, once the player says so.
 pub struct Ready {
     pub to: String,
@@ -32,6 +42,7 @@ pub struct Ready {
 }
 
 enum Word {
+    Mods(Mods),
     Found(Option<Box<Release>>),
     Getting(usize, usize),
     Ready(Box<Ready>),
@@ -40,6 +51,7 @@ enum Word {
 
 pub struct Updates {
     pub step: Step,
+    pub mods: Mods,
     /// The player said not now; they are not asked again until the launcher is started afresh.
     pub hushed: bool,
     word: Option<Receiver<Word>>,
@@ -47,7 +59,7 @@ pub struct Updates {
 
 impl Default for Updates {
     fn default() -> Self {
-        Self { step: Step::Still, hushed: false, word: None }
+        Self { step: Step::Still, mods: Mods::Fine, hushed: false, word: None }
     }
 }
 
@@ -61,22 +73,10 @@ impl Updates {
         let (say, hear) = channel();
         std::thread::spawn(move || {
             let shop = fod_update::workshop();
-            // The rest of the update that brought this version, when only the programs came with it.
-            if let (Some(shop), Ok(folder)) = (&shop, fod_update::ours()) {
-                let old = fod_update::old_mods(&folder);
-                if !old.is_empty()
-                    && let Err(e) = fod_update::renew_mods(&old, shop)
-                {
-                    let _ = say.send(Word::Trouble(format!("the mods are still an older version's: {e}")));
-                    return;
-                }
-            }
-            let found = fod_update::newer_than(Version::ours(), shop.as_deref());
-            let _ = say.send(match found {
-                Ok(Some(r)) if r.whole() => Word::Found(Some(Box::new(r))),
-                Ok(_) => Word::Found(None),
-                Err(e) => Word::Trouble(e),
-            });
+            let old = fod_update::ours().map(|folder| fod_update::old_mods(&folder)).unwrap_or_default();
+            let renew =
+                || fod_update::renew_mods(&old, shop.as_deref().ok_or("there is nowhere to keep the download")?);
+            look(&say, !old.is_empty(), renew, || fod_update::newer_than(Version::ours(), shop.as_deref()));
         });
         (self.step, self.word) = (Step::Asking, Some(hear));
     }
@@ -140,6 +140,10 @@ impl Updates {
                     self.word = None;
                     return true;
                 }
+                Ok(Word::Mods(m)) => {
+                    self.mods = m;
+                    changed = true;
+                }
                 Ok(Word::Getting(done, of)) => {
                     if let Step::Getting { done: d, of: o, .. } = &mut self.step {
                         (*d, *o) = (done, of);
@@ -167,7 +171,7 @@ impl Updates {
 
     /// Whether there is something to tell the player about.
     pub fn worth_saying(&self) -> bool {
-        !self.hushed && !matches!(self.step, Step::Still | Step::Asking)
+        !self.hushed && (self.mods != Mods::Fine || !matches!(self.step, Step::Still | Step::Asking))
     }
 
     /// Puts the updater somewhere of its own and sets it going. After this the launcher must end.
@@ -224,6 +228,24 @@ impl Updates {
     }
 }
 
+/// Brings the mods to this version when they are `old`, and then asks for a newer one, whatever came of the first.
+fn look(
+    say: &Sender<Word>,
+    old: bool,
+    renew: impl FnOnce() -> Result<(), String>,
+    newer: impl FnOnce() -> Result<Option<Release>, String>,
+) {
+    if old {
+        let _ = say.send(Word::Mods(Mods::Getting));
+        let _ = say.send(Word::Mods(renew().map_or_else(Mods::Old, |()| Mods::Fine)));
+    }
+    let _ = say.send(match newer() {
+        Ok(Some(r)) if r.whole() => Word::Found(Some(Box::new(r))),
+        Ok(_) => Word::Found(None),
+        Err(e) => Word::Trouble(e),
+    });
+}
+
 /// What the last update came to, if one happened, and clearing the note away so it is only said once.
 pub fn how_it_went() -> Option<String> {
     let shop = fod_update::workshop()?;
@@ -239,11 +261,8 @@ pub fn how_it_went() -> Option<String> {
 pub fn tidy_up() {
     let Ok(place) = fod_update::ours() else { return };
     let folder = if place.is_dir() { place } else { place.parent().map(Into::into).unwrap_or(place) };
-    let Ok(entries) = std::fs::read_dir(folder) else { return };
-    for path in entries.flatten().map(|e| e.path()) {
-        if path.extension().is_some_and(|e| e == "old") {
-            let _ = std::fs::remove_file(path);
-        }
+    for path in fod_update::leftovers(&folder) {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -261,6 +280,38 @@ mod tests {
         assert!(u.worth_saying());
         u.hushed = true;
         assert!(!u.worth_saying(), "once hushed it stays quiet");
+    }
+
+    #[test]
+    fn old_mods_do_not_stand_in_the_way_of_a_newer_version() {
+        let newest = || {
+            let of = |name: &&str| fod_update::Asset {
+                name: name.to_string(),
+                url: String::new(),
+                sha256: Some(String::new()),
+                size: 0,
+            };
+            let assets = fod_update::wanted().iter().map(of).collect();
+            Ok(Some(Release { tag: "v9.0.0".into(), version: Version(9, 0, 0), notes: String::new(), assets }))
+        };
+        let (say, hear) = channel();
+        let mut u = Updates { step: Step::Asking, word: Some(hear), ..Updates::default() };
+        look(&say, true, || Err("no network".into()), newest);
+        assert!(u.listen() && u.worth_saying());
+        assert_eq!(u.mods, Mods::Old("no network".into()));
+        assert!(matches!(&u.step, Step::There(r) if r.tag == "v9.0.0"));
+
+        // While they are fetched it says so, and nothing once they are there and nothing newer is out.
+        let (say, hear) = channel();
+        let mut u = Updates { step: Step::Asking, word: Some(hear), ..Updates::default() };
+        say.send(Word::Mods(Mods::Getting)).unwrap();
+        assert!(u.listen() && u.worth_saying() && u.mods == Mods::Getting);
+        look(&say, true, || Ok(()), || Ok(None));
+        assert!(u.listen() && !u.worth_saying());
+
+        let (say, hear) = channel();
+        look(&say, false, || panic!("there is nothing to renew"), || Ok(None));
+        assert!(matches!(hear.try_recv(), Ok(Word::Found(None))));
     }
 
     #[test]

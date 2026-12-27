@@ -80,10 +80,19 @@ fn play(o: Options) -> Result<(), Box<dyn std::error::Error>> {
     fod_runtime::report::keep(std::fs::File::create(user.join("log.txt"))?);
     settings::load(&user, o.scale, o.full);
     let program = std::env::current_exe()?;
+    let beside = program.parent().ok_or("the program is in no folder")?;
+    for lib in fod_update::old_mods(beside) {
+        let ours = fod_update::Version::ours();
+        fod_runtime::report::log(&format!(
+            "{} is not of this version, {ours}: with it nobody who has {ours} is met online. Start fod-launcher once with \
+             a connection, or unzip {ours} again",
+            lib.display()
+        ));
+    }
     let more = fod_mods::load::load(&fod_mods::load::Wanted {
         data: &o.data,
         user: &user,
-        beside: program.parent().ok_or("the program is in no folder")?,
+        beside,
         named: &o.mods,
         mode: o.mode.as_deref(),
     })?;

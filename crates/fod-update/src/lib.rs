@@ -106,6 +106,9 @@ const MODS: [(&str, &str); 2] = if cfg!(windows) {
 };
 /// Beside a mod's library: the release it is of, and its SHA-256.
 const STAMP: &str = "VERSION";
+/// How a file ends that was moved aside, and one that is not in its place yet.
+const ASIDE: &str = "old";
+const NEW: &str = "new";
 
 /// The libraries of those mods in `folder` that are not of this release. An update replaces the programs alone (0.1.2
 /// knew no better), and a mod of another release would keep its player away from everybody who has this one.
@@ -121,34 +124,52 @@ pub fn old_mods(folder: &Path) -> Vec<PathBuf> {
 /// Fetches this release's own libraries for [`old_mods`] and puts them in place. Nothing is touched until all of them
 /// are down and checked.
 pub fn renew_mods(old: &[PathBuf], shop: &Path) -> Result<(), String> {
-    let release = ask(Some(&format!("v{}", Version::ours())))?;
+    renew_mods_from(&GITHUB, old, shop)
+}
+
+fn renew_mods_from(hub: &Hub, old: &[PathBuf], shop: &Path) -> Result<(), String> {
+    let release = hub.ask(Some(&format!("v{}", Version::ours())))?;
     let mut down = Vec::new();
     for lib in old {
         let name = lib.file_name().unwrap_or_default().to_string_lossy();
         let asset = release.asset(&name).ok_or_else(|| format!("{name} is not in the release"))?;
         let here = shop.join("mods").join(&*name);
-        fetch(asset, &here)?;
+        hub.fetch(asset, &here)?;
         down.push((here, lib));
     }
     down.iter().try_for_each(|(from, lib)| put_mod(from, lib))
 }
 
-/// A game that runs keeps its library: it is moved aside, as the updater does with programs.
+/// A game that starts meanwhile finds the old library or the new one, whole. One that runs keeps its own: where the
+/// system does not let that be replaced, it is moved aside first.
 fn put_mod(from: &Path, lib: &Path) -> Result<(), String> {
     let wrong = |e: std::io::Error| format!("{}: {e}", lib.display());
-    let aside = lib.with_extension("old");
-    let _ = std::fs::remove_file(&aside);
-    std::fs::rename(lib, &aside).map_err(wrong)?;
-    if let Err(e) = std::fs::copy(from, lib) {
-        let _ = std::fs::remove_file(lib);
-        let _ = std::fs::rename(&aside, lib);
-        return Err(wrong(e));
+    let (new, aside) = (lib.with_extension(NEW), lib.with_extension(ASIDE));
+    std::fs::copy(from, &new).map_err(wrong)?;
+    if std::fs::rename(&new, lib).is_err() {
+        let _ = std::fs::remove_file(&aside);
+        let put = std::fs::rename(lib, &aside).and_then(|()| {
+            std::fs::rename(&new, lib).inspect_err(|_| {
+                let _ = std::fs::rename(&aside, lib);
+            })
+        });
+        let _ = std::fs::remove_file(if put.is_ok() { &aside } else { &new });
+        put.map_err(wrong)?;
     }
     let _ = std::fs::remove_file(from);
-    let _ = std::fs::remove_file(&aside);
     std::fs::write(lib.with_file_name(STAMP), format!("{} {}\n", Version::ours(), hash(lib)?)).map_err(wrong)
 }
 
+/// What an update left behind in `folder`, beside the programs and the mods' libraries, since it was in use.
+pub fn leftovers(folder: &Path) -> Vec<PathBuf> {
+    let mods = MODS.iter().map(|(id, _)| (folder.join("mods").join(id), &[ASIDE, NEW][..]));
+    let places = std::iter::once((folder.to_path_buf(), &[ASIDE][..])).chain(mods);
+    let left = places.flat_map(|(place, ends)| {
+        let files = std::fs::read_dir(place).into_iter().flatten().flatten().map(|e| e.path());
+        files.filter(move |f| f.extension().is_some_and(|e| ends.iter().any(|end| e == *end)))
+    });
+    left.collect()
+}
 /// Whether this is the one-file Linux build, which is replaced whole.
 pub fn in_appimage() -> bool {
     std::env::var_os("APPIMAGE").is_some()
@@ -173,7 +194,7 @@ pub fn latest(keep_in: Option<&Path>) -> Result<Release, String> {
     {
         return Ok(release);
     }
-    let release = ask(None)?;
+    let release = GITHUB.ask(None)?;
     if let Some(path) = &kept
         && let Ok(text) = serde_json::to_string(&release)
     {
@@ -185,20 +206,115 @@ pub fn latest(keep_in: Option<&Path>) -> Result<Release, String> {
     Ok(release)
 }
 
-/// Asks GitHub for the newest release, or for the one with this tag, and if it will not answer, reads the release's
-/// own page instead.
-fn ask(tag: Option<&str>) -> Result<Release, String> {
-    let repo = repository();
-    let which = tag.map_or_else(|| "latest".to_string(), |t| format!("tags/{t}"));
-    let url = format!("https://api.github.com/repos/{repo}/releases/{which}");
-    match get(&url, &["-H", "Accept: application/vnd.github+json"]) {
-        Ok((200, body)) => from_api(&body),
-        // Sixty questions an hour are allowed from one address, and a house of Steam Decks shares one.
-        Ok((403 | 429, _)) => from_page(&repo, tag),
-        Ok((404, _)) => Err("there is no such release".into()),
-        Ok((code, _)) => Err(format!("GitHub answered {code}")),
-        Err(e) => Err(e),
+/// Where GitHub answers: its interface, its pages, and how it may be spoken to. A test has one of its own.
+struct Hub {
+    api: String,
+    web: String,
+    proto: &'static str,
+}
+
+static GITHUB: std::sync::LazyLock<Hub> = std::sync::LazyLock::new(|| Hub {
+    api: "https://api.github.com".into(),
+    web: "https://github.com".into(),
+    proto: "=https",
+});
+impl Hub {
+    /// Asks GitHub for the newest release, or for the one with this tag, and if it will not answer, reads the release's
+    /// own page instead.
+    fn ask(&self, tag: Option<&str>) -> Result<Release, String> {
+        let repo = repository();
+        let which = tag.map_or_else(|| "latest".to_string(), |t| format!("tags/{t}"));
+        let url = format!("{}/repos/{repo}/releases/{which}", self.api);
+        match self.get(&url, &["-H", "Accept: application/vnd.github+json"]) {
+            Ok((200, body)) => from_api(&body),
+            // Sixty questions an hour are allowed from one address, and a house of Steam Decks shares one.
+            Ok((403 | 429, _)) => self.read_page(&repo, tag),
+            Ok((404, _)) => Err("there is no such release".into()),
+            Ok((code, _)) => Err(format!("GitHub answered {code}")),
+            Err(e) => Err(e),
+        }
     }
+
+    /// Reads the list of files from the release's own page, which says the same hashes and is not rationed.
+    fn read_page(&self, repo: &str, tag: Option<&str>) -> Result<Release, String> {
+        let tag = match tag {
+            Some(t) => t.to_string(),
+            None => {
+                // Where "latest" leads tells us the tag without asking the interface.
+                let (_, head) = self.get(&format!("{}/{repo}/releases/latest", self.web), &["-I"])?;
+                tag_in(&head).ok_or("GitHub would not say which release is the newest")?
+            }
+        };
+        let version = Version::read(&tag).ok_or_else(|| format!("{tag} is not a version we understand"))?;
+        let (code, page) = self.get(&format!("{}/{repo}/releases/expanded_assets/{tag}", self.web), &[])?;
+        if code != 200 {
+            return Err(format!("the release's own page answered {code}"));
+        }
+        let mut assets = Vec::new();
+        // Each file is a link, and its hash is written beside it as "sha256:...".
+        for piece in page.split("href=\"").skip(1) {
+            let Some(href) = piece.split('"').next() else { continue };
+            if !href.contains("/releases/download/") {
+                continue;
+            }
+            let Some(name) = href.rsplit('/').next().map(str::to_string) else { continue };
+            let rest = piece.split("href=\"").next().unwrap_or("");
+            let sha256 = rest
+                .split("sha256:")
+                .nth(1)
+                .map(|t| t.chars().take_while(char::is_ascii_hexdigit).collect::<String>())
+                .filter(|h| h.len() == 64);
+            assets.push(Asset { name, url: format!("{}{href}", self.web), sha256, size: 0 });
+        }
+        Ok(Release { tag, version, notes: String::new(), assets })
+    }
+
+    /// Fetches something, giving what the server said and what it sent.
+    fn get(&self, url: &str, more: &[&str]) -> Result<(u16, String), String> {
+        let out = std::process::Command::new(curl())
+            .args(["-sS", "-L", "--proto", self.proto, "--tlsv1.2", "--max-time", "30", "-A", AGENT])
+            .args(more)
+            .args(["-w", "\n%{http_code}", url])
+            .output()
+            .map_err(|e| format!("this system cannot reach the network: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("could not ask GitHub: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        let said = String::from_utf8_lossy(&out.stdout);
+        let (body, code) = said.rsplit_once('\n').ok_or("the answer made no sense")?;
+        Ok((code.trim().parse().unwrap_or(0), body.to_string()))
+    }
+
+    /// Fetches a file and makes sure it is the one that was promised.
+    fn fetch(&self, asset: &Asset, to: &Path) -> Result<(), String> {
+        let expect =
+            asset.sha256.as_deref().ok_or_else(|| format!("{} has no hash, so it is not installed", asset.name))?;
+        if let Some(folder) = to.parent() {
+            std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        }
+        let part = to.with_extension("part");
+        let out = std::process::Command::new(curl())
+            .args(["-sS", "-L", "--proto", self.proto, "--tlsv1.2", "-A", AGENT, "-o"])
+            .arg(&part)
+            .args(["--", &asset.url])
+            .output()
+            .map_err(|e| format!("this system cannot reach the network: {e}"))?;
+        if !out.status.success() {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("{} would not come down: {}", asset.name, String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        let got = hash(&part)?;
+        if !got.eq_ignore_ascii_case(expect) {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("{} is not the file that was promised", asset.name));
+        }
+        std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
+    }
+}
+
+/// Fetches a file and makes sure it is the one that was promised.
+pub fn fetch(asset: &Asset, to: &Path) -> Result<(), String> {
+    GITHUB.fetch(asset, to)
 }
 
 /// Reads the answer GitHub's own interface gives.
@@ -227,86 +343,10 @@ fn from_api(body: &str) -> Result<Release, String> {
     Ok(Release { tag, version, notes: v["body"].as_str().unwrap_or_default().to_string(), assets })
 }
 
-/// Reads the list of files from the release's own page, which says the same hashes and is not rationed.
-fn from_page(repo: &str, tag: Option<&str>) -> Result<Release, String> {
-    let tag = match tag {
-        Some(t) => t.to_string(),
-        None => {
-            // Where "latest" leads tells us the tag without asking the interface.
-            let (_, head) = get(&format!("https://github.com/{repo}/releases/latest"), &["-I"])?;
-            tag_in(&head).ok_or("GitHub would not say which release is the newest")?
-        }
-    };
-    let version = Version::read(&tag).ok_or_else(|| format!("{tag} is not a version we understand"))?;
-    let (code, page) = get(&format!("https://github.com/{repo}/releases/expanded_assets/{tag}"), &[])?;
-    if code != 200 {
-        return Err(format!("the release's own page answered {code}"));
-    }
-    let mut assets = Vec::new();
-    // Each file is a link, and its hash is written beside it as "sha256:...".
-    for piece in page.split("href=\"").skip(1) {
-        let Some(href) = piece.split('"').next() else { continue };
-        if !href.contains("/releases/download/") {
-            continue;
-        }
-        let Some(name) = href.rsplit('/').next().map(str::to_string) else { continue };
-        let rest = piece.split("href=\"").next().unwrap_or("");
-        let sha256 = rest
-            .split("sha256:")
-            .nth(1)
-            .map(|t| t.chars().take_while(char::is_ascii_hexdigit).collect::<String>())
-            .filter(|h| h.len() == 64);
-        assets.push(Asset { name, url: format!("https://github.com{href}"), sha256, size: 0 });
-    }
-    Ok(Release { tag, version, notes: String::new(), assets })
-}
-
 /// The tag that "latest" led to. A repository that was moved leads to its new place first, which names no tag.
 fn tag_in(head: &str) -> Option<String> {
     let places = head.lines().filter_map(|l| l.split_once(':')).filter(|(k, _)| k.eq_ignore_ascii_case("location"));
     places.rev().find_map(|(_, to)| to.trim().split_once("/releases/tag/")).map(|(_, tag)| tag.to_string())
-}
-
-/// Fetches something, giving what the server said and what it sent.
-fn get(url: &str, more: &[&str]) -> Result<(u16, String), String> {
-    let out = std::process::Command::new(curl())
-        .args(["-sS", "-L", "--proto", "=https", "--tlsv1.2", "--max-time", "30", "-A", AGENT])
-        .args(more)
-        .args(["-w", "\n%{http_code}", url])
-        .output()
-        .map_err(|e| format!("this system cannot reach the network: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("could not ask GitHub: {}", String::from_utf8_lossy(&out.stderr).trim()));
-    }
-    let said = String::from_utf8_lossy(&out.stdout);
-    let (body, code) = said.rsplit_once('\n').ok_or("the answer made no sense")?;
-    Ok((code.trim().parse().unwrap_or(0), body.to_string()))
-}
-
-/// Fetches a file and makes sure it is the one that was promised.
-pub fn fetch(asset: &Asset, to: &Path) -> Result<(), String> {
-    let expect =
-        asset.sha256.as_deref().ok_or_else(|| format!("{} has no hash, so it is not installed", asset.name))?;
-    if let Some(folder) = to.parent() {
-        std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    }
-    let part = to.with_extension("part");
-    let out = std::process::Command::new(curl())
-        .args(["-sS", "-L", "--proto", "=https", "--tlsv1.2", "-A", AGENT, "-o"])
-        .arg(&part)
-        .args(["--", &asset.url])
-        .output()
-        .map_err(|e| format!("this system cannot reach the network: {e}"))?;
-    if !out.status.success() {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("{} would not come down: {}", asset.name, String::from_utf8_lossy(&out.stderr).trim()));
-    }
-    let got = hash(&part)?;
-    if !got.eq_ignore_ascii_case(expect) {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("{} is not the file that was promised", asset.name));
-    }
-    std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
 }
 
 /// The hash of a file, as sixty-four letters.
@@ -517,6 +557,146 @@ mod tests {
         assert_eq!(std::fs::read(&libs[0]).unwrap(), b"of 0.1.2, with no stamp");
     }
 
+    /// Windows holds on to a library while a game has it, as it does to a program that runs.
+    #[cfg(windows)]
+    #[test]
+    fn a_mod_in_use_is_renewed_too() {
+        use std::process::Stdio;
+        let (folder, old) = left_by_the_old_updater();
+        let system = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows is somewhere"));
+        std::fs::copy(system.join("System32").join("cmd.exe"), &old[0]).expect("copied");
+        // It waits for what it is told, and is told nothing.
+        let mut c = std::process::Command::new(&old[0]);
+        let mut game = c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("started");
+        let new = folder.path().join("new");
+        std::fs::write(&new, NEWS[0]).expect("written");
+        let put = put_mod(&new, &old[0]);
+        let runs = matches!(game.try_wait(), Ok(None));
+        let left = leftovers(folder.path());
+        game.kill().and_then(|()| game.wait()).expect("ended");
+        put.expect("put in place");
+        assert!(runs, "it was in use");
+        assert_eq!(std::fs::read(&old[0]).expect("read"), NEWS[0]);
+        assert_eq!(left, [old[0].with_extension(ASIDE)], "what it still had is cleared away at the next start");
+        assert_eq!(old_mods(folder.path()), old[1..]);
+    }
+    #[test]
+    fn what_an_update_leaves_is_found_beside_the_mods_too() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let at = folder.path();
+        let infinity = at.join("mods").join("infinity");
+        std::fs::create_dir_all(&infinity).expect("made");
+        let left = [at.join("fod-game.old"), infinity.join("fod_infinity.new"), infinity.join("fod_infinity.old")];
+        let kept = [at.join("fod-game"), at.join("mine.new"), infinity.join("mod.json"), infinity.join(STAMP)];
+        for f in left.iter().chain(&kept) {
+            std::fs::write(f, b"").expect("written");
+        }
+        let mut found = leftovers(at);
+        found.sort();
+        assert_eq!(found, left);
+    }
+
+    /// What the stand-in answers to a path: the status, and what it sends.
+    type Answers = std::collections::HashMap<String, (u16, Vec<u8>)>;
+
+    /// GitHub on this computer alone: it knows this release, with these files.
+    fn stand_in(files: &[(&str, &[u8])], change: impl FnOnce(&mut Answers)) -> Hub {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (repo, tag) = (repository(), format!("v{}", Version::ours()));
+        let mut answers = Answers::new();
+        let (mut listed, mut page) = (Vec::new(), String::new());
+        for (name, holds) in files {
+            let path = format!("/{repo}/releases/download/{tag}/{name}");
+            let sha = sum(holds);
+            listed.push(serde_json::json!({"name": name, "browser_download_url": format!("{base}{path}"),
+                "digest": format!("sha256:{sha}"), "size": holds.len()}));
+            page += &format!("<li><a href=\"{path}\">{name}</a><span>sha256:{sha}</span></li>");
+            answers.insert(path, (200, holds.to_vec()));
+        }
+        let release = serde_json::json!({"tag_name": tag, "draft": false, "prerelease": false, "assets": listed});
+        answers.insert(format!("/repos/{repo}/releases/tags/{tag}"), (200, release.to_string().into()));
+        answers.insert(format!("/{repo}/releases/expanded_assets/{tag}"), (200, page.into()));
+        change(&mut answers);
+        std::thread::spawn(move || {
+            for mut stream in l.incoming().flatten() {
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
+                let asked = lines.next().unwrap_or_default();
+                lines.take_while(|l| !l.is_empty()).for_each(drop);
+                let path = asked.split(' ').nth(1).unwrap_or_default();
+                let (status, body) = answers.get(path).cloned().unwrap_or((404, b"{}".to_vec()));
+                let head =
+                    format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body));
+            }
+        });
+        Hub { api: base.clone(), web: base, proto: "=http" }
+    }
+
+    fn sum(holds: &[u8]) -> String {
+        let folder = tempfile::tempdir().expect("a folder");
+        std::fs::write(folder.path().join("a"), holds).expect("written");
+        hash(&folder.path().join("a")).expect("hashed")
+    }
+
+    /// An installation that 0.1.2's updater left: this release's programs, and 0.1.2's mods.
+    fn left_by_the_old_updater() -> (tempfile::TempDir, Vec<PathBuf>) {
+        let folder = tempfile::tempdir().expect("a folder");
+        for (id, lib) in MODS {
+            let place = folder.path().join("mods").join(id);
+            std::fs::create_dir_all(&place).expect("made");
+            std::fs::write(place.join(lib), b"0.1.2's").expect("written");
+        }
+        let old = old_mods(folder.path());
+        assert_eq!(old.len(), MODS.len());
+        (folder, old)
+    }
+
+    const NEWS: [&[u8]; 2] = [b"this release's infinity", b"this release's united offensive"];
+
+    #[test]
+    fn mods_are_renewed_from_the_release() {
+        let files = [(MODS[0].1, NEWS[0]), (MODS[1].1, NEWS[1])];
+        let rationed = |a: &mut Answers| {
+            a.iter_mut().filter(|(path, _)| path.starts_with("/repos/")).for_each(|(_, v)| v.0 = 403);
+        };
+        // As GitHub's interface tells it, and from the release's page once the hour's questions are used up.
+        for hub in [stand_in(&files, |_| {}), stand_in(&files, rationed)] {
+            let (folder, old) = left_by_the_old_updater();
+            renew_mods_from(&hub, &old, &folder.path().join("shop")).expect("renewed");
+            for (lib, holds) in old.iter().zip(NEWS) {
+                assert_eq!(std::fs::read(lib).expect("read"), holds);
+                assert_eq!(std::fs::read_dir(lib.parent().unwrap()).unwrap().count(), 2, "the library and its stamp");
+            }
+            assert!(old_mods(folder.path()).is_empty(), "nothing is fetched again at the next start");
+        }
+    }
+
+    #[test]
+    fn mods_stay_whole_when_the_release_cannot_be_had() {
+        let files = [(MODS[0].1, NEWS[0]), (MODS[1].1, NEWS[1])];
+        let other = |a: &mut Answers| {
+            a.iter_mut().filter(|(path, _)| path.ends_with(MODS[1].1)).for_each(|(_, v)| v.1 = b"another".to_vec());
+        };
+        let gone = |a: &mut Answers| a.retain(|path, _| !path.ends_with(MODS[1].1));
+        let nobody = Hub { api: "http://127.0.0.1:9".into(), web: "http://127.0.0.1:9".into(), proto: "=http" };
+        for (hub, why) in [
+            (stand_in(&files[..1], |_| {}), "is not in the release"),
+            (stand_in(&files, other), "is not the file that was promised"),
+            (stand_in(&files, gone), "is not the file that was promised"),
+            (stand_in(&files, Answers::clear), "no such release"),
+            (nobody, "could not ask GitHub"),
+        ] {
+            let (folder, old) = left_by_the_old_updater();
+            let said = renew_mods_from(&hub, &old, &folder.path().join("shop")).expect_err(why);
+            assert!(said.contains(why), "{said}");
+            for lib in &old {
+                assert_eq!(std::fs::read(lib).expect("read"), b"0.1.2's", "{why}: not one of them is touched");
+            }
+            assert_eq!(old_mods(folder.path()), old, "{why}: the next start tries again");
+        }
+    }
     #[test]
     fn a_release_that_is_not_finished_is_not_offered() {
         let draft = r#"{"tag_name":"v9.9.9","draft":true,"assets":[]}"#;

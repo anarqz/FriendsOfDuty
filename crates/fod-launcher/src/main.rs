@@ -29,7 +29,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use update::{Step, Updates};
+use update::{Mods, Step, Updates};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, WindowEvent};
@@ -377,7 +377,11 @@ impl App {
                 self.chosen = 0;
             }
             What::Update => match &self.updates.step {
-                Step::There(_) => self.updates.get(),
+                Step::There(_) => {
+                    // From here on it is about the newer version, which brings mods of its own.
+                    (self.said, self.updates.mods) = (None, Mods::Fine);
+                    self.updates.get();
+                }
                 Step::Ready(_) => match self.updates.hand_over(&self.arguments) {
                     // From here the updater has it, so we must let go of our own files at once.
                     Ok(()) => std::process::exit(0),
@@ -420,6 +424,28 @@ impl App {
 
     /// What the launcher has to say about itself, in words a page can draw.
     fn offer(&self) -> Option<Offer<'_>> {
+        // The mods first: until they are this version's, nobody with it is met online.
+        let mods = (!self.updates.hushed).then_some((&self.updates.mods, &self.updates.step));
+        match mods {
+            Some((Mods::Getting, _)) => {
+                let detail = "This version's, to play online";
+                return Some(Offer { title: "GETTING THE MODS", detail, act: None, bar: None, danger: false });
+            }
+            Some((Mods::Old(_), Step::There(_))) => {
+                return Some(Offer {
+                    title: "A NEWER ONE IS OUT",
+                    detail: "The mods here are still an older version's",
+                    act: Some(("UPDATE", What::Update)),
+                    bar: None,
+                    danger: false,
+                });
+            }
+            Some((Mods::Old(why), Step::Still | Step::Asking | Step::Trouble(_))) => {
+                let title = "MODS OF AN OLDER VERSION";
+                return Some(Offer { title, detail: why, act: None, bar: None, danger: true });
+            }
+            _ => {}
+        }
         if let Some(said) = &self.said {
             return Some(Offer { title: "UPDATED", detail: said, act: None, bar: None, danger: false });
         }

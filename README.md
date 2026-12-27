@@ -117,9 +117,11 @@ goes between the computers on a local network is not encrypted.**
 ### Keeping it up to date
 
 The launcher checks for a newer release by itself and offers it. Nothing is installed without the SHA-256 that
-GitHub records for that file, every file is moved aside before being replaced, and if any part of an update fails
-the whole of it is put back. The mods that come with the game follow at the launcher's next start. It never touches a copy your system's package manager looks after, and
-`FOD_NO_UPDATE=1` turns it off.
+GitHub records for that file, every program is moved aside before being replaced, and if any of them fails they are all
+put back. The mods that come with the game follow when the new launcher first starts, which needs a connection: it says
+so while it fetches them, and what went wrong if it could not. Until then the old ones stay, and players of the new
+version are not met online. It never touches a copy your system's package manager looks after, and `FOD_NO_UPDATE=1`
+turns all of it off.
 
 ## Where it stands
 
