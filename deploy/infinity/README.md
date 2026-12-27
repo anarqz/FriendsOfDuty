@@ -15,7 +15,9 @@ What runs for this game on Infinity, and where it comes from. How the game uses 
    `records.key`, a key of its own, and `records.key.network`, the network's public keys, so that it also starts while the
    network is down: neither has to be backed up. Back the database up with `fod-records backup <file> --db
    /var/lib/friendsofduty/records.db`, also while it runs; `export <gamertag>` and `delete <gamertag>` answer a player who
-   asks. Until it is up, ranked matches play as always, and the game's Leaderboards menu says it cannot reach them.
+   asks. To move it to another address, give the new one as `--url` and the old one as `--also-url`, and keep the proxy
+   and the name of both: released games go on asking the old one. Until it is up, ranked matches play as always, and the
+   game's Leaderboards menu says it cannot reach them.
 3. **Privacy**: `privacy.md` tells players what that server keeps of them, for whoever runs one.
 4. **A release** of this repository, begun by its tag (`.github/workflows/release.yml`): it is built, tested and checked,
    and stays a draft until somebody publishes it by hand. The Launcher installs `friends-of-duty-windows-x64.zip` or

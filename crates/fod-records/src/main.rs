@@ -4,7 +4,7 @@ use fod_records::{App, store::Store};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: fod-records --db FILE --url URL [--bind ADDR:PORT] [--identity URL]
+const USAGE: &str = "usage: fod-records --db FILE --url URL [--also-url URL]... [--bind ADDR:PORT] [--identity URL]
        fod-records export NAME --db FILE     everything kept of a player, as JSON
        fod-records delete NAME --db FILE     forget a player
        fod-records backup TO --db FILE       a copy of the database, also while the server runs
@@ -12,6 +12,8 @@ const USAGE: &str = "usage: fod-records --db FILE --url URL [--bind ADDR:PORT] [
   --db FILE          the one SQLite file (made if missing); this server's own key is beside it, in FILE with the ending
                      .key, and so are the network's public keys
   --url URL          this server's public address, as the games are told it: players' passes are for it
+  --also-url URL     another public address of this server, whose passes are taken too: as often as needed (default:
+                     those in FOD_RECORDS_ALSO_URL, separated by commas)
   --bind ADDR:PORT   where to listen for HTTP, behind your TLS proxy (default 127.0.0.1:7310)
   --identity URL     the Identity service whose accounts play here (default: Infinity's)";
 
@@ -30,6 +32,7 @@ struct Args {
     command: Option<(String, String)>,
     db: Option<PathBuf>,
     url: Option<String>,
+    also: Vec<String>,
     bind: Option<SocketAddr>,
     identity: Option<String>,
 }
@@ -43,6 +46,7 @@ fn args() -> Args {
             "export" | "delete" | "backup" if a.command.is_none() => a.command = Some((x.clone(), val())),
             "--db" => a.db = Some(val().into()),
             "--url" => a.url = Some(val()),
+            "--also-url" => a.also.push(val()),
             "--bind" => a.bind = Some(val().parse().unwrap_or_else(|_| usage())),
             "--identity" => a.identity = Some(val()),
             _ => usage(),
@@ -74,9 +78,17 @@ fn main() {
     }
     let Some(url) = a.url else { usage() };
     let identity = a.identity.unwrap_or_else(|| infinity::IDENTITY.into());
-    let app = App::new(store, &url, &identity, db.with_extension("key")).unwrap_or_else(|e| fail(e));
+    let mut also = a.also;
+    if also.is_empty() {
+        let named = std::env::var("FOD_RECORDS_ALSO_URL").unwrap_or_default();
+        also = named.split(',').filter(|u| !u.trim().is_empty()).map(Into::into).collect();
+    }
+    let app = App::at(store, &url, &also, &identity, db.with_extension("key")).unwrap_or_else(|e| fail(e));
     let bind = a.bind.unwrap_or(SocketAddr::from(([127, 0, 0, 1], 7310)));
     let l = std::net::TcpListener::bind(bind).unwrap_or_else(|e| fail(format!("{bind}: {e}")));
+    for other in &also {
+        log::info!("passes for {other} are taken too");
+    }
     log::info!("records of {url} in {}, on http://{bind}", db.display());
     if let Err(e) = fod_records::serve(app, l, stopped()) {
         fail(e);

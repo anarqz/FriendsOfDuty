@@ -51,7 +51,8 @@ pub fn unix() -> u64 {
 
 pub struct App {
     store: Mutex<Store>,
-    network: Server,
+    /// One for each address of this server: the SDK's takes the passes of one.
+    networks: Vec<Server>,
     buckets: Mutex<HashMap<String, (f64, Instant)>>,
     matches: Mutex<Matches>,
 }
@@ -80,23 +81,75 @@ pub fn name_ok(n: &str) -> bool {
     (3..=16).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// An address as the SDK reads it, and passes name it.
+fn bare(url: &str) -> &str {
+    url.trim().trim_end_matches('/')
+}
+
+fn beside(file: &std::path::Path, more: &str) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(more);
+    name.into()
+}
+
 impl App {
     /// `url` is this server's public address, which players' passes are made out to. `keys` is where the SDK keeps this
     /// server's own key, which nobody has to know: it is in no list and has no secret of the app's. The network's public
     /// keys are kept beside it.
     pub fn new(store: Store, url: &str, identity: &str, keys: PathBuf) -> Result<Arc<App>, String> {
-        let network = Server::open(Config {
+        App::at(store, url, &[], identity, keys)
+    }
+
+    /// With `also`, this server's other public addresses. Whichever a player comes over, they are the same player: matches
+    /// and limits know the gamertag alone. Each address has a key file of its own beside `keys`, which only one of the
+    /// SDK's servers may have open.
+    pub fn at(store: Store, url: &str, also: &[String], identity: &str, keys: PathBuf) -> Result<Arc<App>, String> {
+        let mut networks = vec![App::network(url, identity, keys.clone())?];
+        let mut known = vec![bare(url)];
+        for url in also {
+            if known.contains(&bare(url)) {
+                continue;
+            }
+            known.push(bare(url));
+            let its = beside(&keys, &format!(".{}", known.len()));
+            // What the first knows of the network, for a start while that is down.
+            let (from, to) = (beside(&keys, ".network"), beside(&its, ".network"));
+            if from.is_file() && !to.exists() {
+                std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+            }
+            networks.push(App::network(url, identity, its)?);
+        }
+        let (buckets, matches) = (Mutex::default(), Mutex::default());
+        Ok(Arc::new(App { store: Mutex::new(store), networks, buckets, matches }))
+    }
+
+    fn network(url: &str, identity: &str, keys: PathBuf) -> Result<Server, String> {
+        let said = bare(url).to_string();
+        Server::open(Config {
             game: GAME.into(),
             version: env!("CARGO_PKG_VERSION").into(),
             address: url.into(),
             key_file: keys,
             identity: identity.into(),
-            log: infinity::Log::new(|line| log::info!("{line}")),
+            log: infinity::Log::new(move |line| log::info!("{said}: {line}")),
             ..Config::default()
-        })?;
-        let (buckets, matches) = (Mutex::default(), Mutex::default());
-        Ok(Arc::new(App { store: Mutex::new(store), network, buckets, matches }))
+        })
     }
+
+    /// Who a pass names, at whichever address of this server it is made out to. Every one is asked, as each may still
+    /// wait for the network's keys.
+    fn check(&self, pass: &str) -> Result<infinity::token::Player, i32> {
+        let mut no = code::REFUSED;
+        for network in &self.networks {
+            match network.check(pass) {
+                Ok(p) => return Ok(p),
+                Err(code::WAIT) => no = code::WAIT,
+                Err(_) => {}
+            }
+        }
+        Err(no)
+    }
+
     fn allowed(&self, Limit(most, every): Limit, who: &str) -> bool {
         let mut b = lock(&self.buckets);
         let now = Instant::now();
@@ -120,7 +173,7 @@ impl App {
         let pass = pass.ok_or(No(StatusCode::UNAUTHORIZED, "TOKEN_REQUIRED"))?;
         let since = Instant::now();
         loop {
-            match self.network.check(pass) {
+            match self.check(pass) {
                 Ok(p) if name_ok(&p.name) => return Ok(p.name),
                 // The keys are on their way.
                 Err(code::WAIT) if since.elapsed() < KEYS_WAIT => tokio::time::sleep(KEYS_LOOK).await,

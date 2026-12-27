@@ -1,5 +1,10 @@
 # Changelog
 
+## Next
+
+- For whoever runs the records server: `--also-url` names another public address of it, such as the one it had before it
+  moved. Players who come over either are in the same matches and on the same boards.
+
 ## 0.2.0
 
 - Online play is on the Infinity SDK now, with Infinity's official addresses. **Everybody in a room needs 0.2.0**: rooms

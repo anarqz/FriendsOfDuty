@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Another address of the same server.
+const OTHER: &str = "https://records.other.invalid";
+
 struct Program(Child);
 
 impl Drop for Program {
@@ -29,7 +32,16 @@ struct Place {
 impl Place {
     /// Starts a program as its unit does, and waits until it answers.
     fn run(&self, program: &Path) -> Program {
+        self.run_also(program, &[], "")
+    }
+
+    /// With other addresses: as arguments, and as the variable names them.
+    fn run_also(&self, program: &Path, also: &[&str], named: &str) -> Program {
         let mut c = Command::new(program);
+        c.env("FOD_RECORDS_ALSO_URL", named);
+        for u in also {
+            c.args(["--also-url", u]);
+        }
         c.arg("--db").arg(&self.db).args(["--url", &self.url, "--bind", &self.url["http://".len()..]]);
         let child = c.args(["--identity", &self.network.url]).stderr(Stdio::null()).spawn().unwrap();
         let (running, since) = (Program(child), Instant::now());
@@ -40,11 +52,22 @@ impl Place {
         running
     }
 
+    /// Whether a pass for this address is taken.
+    fn takes(&self, aud: &str) -> bool {
+        let pass = self.network.pass("Ann", aud, None);
+        get_as(&format!("{}/v1/matches/{}", self.url, "0".repeat(32)), &pass).0 == 404
+    }
+
     /// A match in which all agree.
     fn play(&self, id: &str, game: Option<&str>, lines: &[(&str, u64, u64)]) {
         let all: Vec<Value> = lines.iter().map(|(n, k, d)| json!({"name": n, "kills": k, "deaths": d})).collect();
         let report = json!({"match": id, "board": 0, "lines": all});
-        let pass = |name: &str| self.network.pass(name, &self.url, game);
+        // Every second player comes over the other address, where there is one.
+        let there = self.takes(OTHER);
+        let at = |name: &str| {
+            if there && lines.iter().position(|l| l.0 == name).unwrap() % 2 == 1 { OTHER } else { &self.url }
+        };
+        let pass = |name: &str| self.network.pass(name, at(name), game);
         for (name, ..) in lines {
             // The program before may not have the network's keys yet.
             let since = Instant::now();
@@ -121,7 +144,8 @@ fn every_row_stays_and_released_games_go_on() {
     );
     drop(running);
 
-    let running = place.run(&this);
+    let running = place.run_also(&this, &[OTHER], "");
+    assert!(place.takes(&place.url) && place.takes(OTHER) && !place.takes("https://elsewhere.invalid"));
     assert_eq!(place.rows(), rows);
     for (new, old) in place.asked().iter().zip(&said) {
         assert!(holds(new, old), "{new}\nwas {old}");
@@ -144,4 +168,24 @@ fn every_row_stays_and_released_games_go_on() {
         assert!(holds(new, old), "{old}\nwas {new}");
     }
     place.play(&id(5), None, &[("Ann", 1, 0), ("Bob", 1, 1)]);
+}
+
+#[test]
+fn other_addresses_come_from_the_command_line_or_else_the_variable() {
+    let this = std::env::var_os("FOD_RECORDS_NOW").map_or(env!("CARGO_BIN_EXE_fod-records").into(), PathBuf::from);
+    let dir = tempfile::tempdir().unwrap();
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let place =
+        Place { db: dir.path().join("records.db"), url: format!("http://{free}"), network: Identity::start(true) };
+    let (a, b) = ("https://a.invalid", "https://b.invalid");
+    for (also, named, taken) in [
+        (&[][..], "", [false, false, false]),
+        (&[], "https://a.invalid, https://b.invalid/,", [true, true, false]),
+        (&[OTHER], "https://a.invalid", [false, false, true]),
+        (&[OTHER, b], "", [false, true, true]),
+    ] {
+        let _running = place.run_also(&this, also, named);
+        assert!(place.takes(&place.url));
+        assert_eq!([a, b, OTHER].map(|u| place.takes(u)), taken, "{also:?} {named:?}");
+    }
 }

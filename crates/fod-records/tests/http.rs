@@ -9,10 +9,16 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 fn start(up: bool) -> (String, Identity, tempfile::TempDir) {
+    start_at(up, &[])
+}
+
+fn start_at(up: bool, also: &[&str]) -> (String, Identity, tempfile::TempDir) {
     let (network, dir) = (Identity::start(up), tempfile::tempdir().unwrap());
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
-    let app = App::new(Store::in_memory().unwrap(), &url, &network.url, dir.path().join("records.key")).unwrap();
+    let also: Vec<String> = also.iter().map(|u| u.replace("SELF", &url)).collect();
+    let keys = dir.path().join("records.key");
+    let app = App::at(Store::in_memory().unwrap(), &url, &also, &network.url, keys).unwrap();
     std::thread::spawn(move || fod_records::serve(app, l, std::future::pending()));
     (url, network, dir)
 }
@@ -34,6 +40,95 @@ fn a_pass_is_for_this_server_and_this_game() {
     ] {
         assert_eq!(code(&bad), "TOKEN_INVALID", "{why}");
     }
+}
+
+/// Another address of the same server.
+const OTHER: &str = "https://records.other.invalid";
+
+#[test]
+fn one_match_over_two_addresses() {
+    let (url, network, _dir) = start_at(true, &["https://records.unused.invalid", OTHER]);
+    let matches = format!("{url}/v1/matches");
+    let id = "ab".repeat(16);
+    let lines = json!([{"name": "Ann", "kills": 12, "deaths": 5}, {"name": "Bob", "kills": 20, "deaths": 2}]);
+    let report = json!({"match": id, "lines": lines});
+    let (ann, bob) = (network.pass("Ann", &url, None), network.pass("Bob", OTHER, Some("friendsofduty")));
+    // Ann over both is one player: her word counts once.
+    let ann_there = network.pass("Ann", OTHER, None);
+    for pass in [&ann, &ann_there, &ann] {
+        assert_eq!(post(&matches, pass, report.clone()), (200, json!({"state": "waiting"})));
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(get_as(&format!("{matches}/{id}"), &ann_there).1["state"], "waiting");
+    assert_eq!(post(&matches, &bob, report).0, 200);
+    let counted = json!({"state": "counted", "kills": 12, "deaths": 5, "rank": 2});
+    assert_eq!(decided(&url, &ann, &id), counted);
+    assert_eq!(decided(&url, &ann_there, &id), counted);
+    assert_eq!(decided(&url, &bob, &id)["kills"], 20);
+    let (_, board) = get(&format!("{url}/v1/boards/0"));
+    assert_eq!((&board["total"], &board["rows"][1]["kills"]), (&json!(2), &json!(12)));
+}
+
+#[test]
+fn another_address_takes_no_more_than_the_first() {
+    let (url, network, _dir) = start_at(true, &[OTHER]);
+    let code = |pass: &str| get_as(&format!("{url}/v1/matches/{}", "0".repeat(32)), pass).1["error"]["code"].clone();
+    assert_eq!(code(&network.pass("Ann", OTHER, None)), "NO_MATCH");
+    for (why, bad) in [
+        ("a third address", network.pass("Ann", "https://elsewhere.invalid", None)),
+        ("another game's", network.pass("Ann", OTHER, Some("othergame"))),
+        ("out of date", network.pass_at("Ann", OTHER, None, unix() - 1000)),
+        ("another network's", Identity::start(true).pass("Ann", OTHER, None)),
+    ] {
+        assert_eq!(code(&bad), "TOKEN_INVALID", "{why}");
+    }
+    // Who sends without end over one address waits at the other too.
+    let passes = [network.pass("Ann", &url, None), network.pass("ANN", OTHER, None)];
+    let all: Vec<u16> = (0..14).map(|n| post(&format!("{url}/v1/matches"), &passes[n % 2], json!({})).0).collect();
+    assert_eq!((&all[..10], &all[12..]), (&[400; 10][..], &[429; 2][..]));
+    assert_eq!(post(&format!("{url}/v1/matches"), &network.pass("Bob", OTHER, None), json!({})).0, 400);
+}
+
+#[test]
+fn an_address_named_twice_is_one_and_a_wrong_one_is_none() {
+    let made = |dir: &tempfile::TempDir| dir.path().join("records.key.2").exists();
+    let (.., dir) = start_at(true, &["SELF", " SELF/ "]);
+    assert!(!made(&dir), "this server's own address is no other");
+    let (.., dir) = start_at(true, &[OTHER, OTHER]);
+    assert!(made(&dir) && !dir.path().join("records.key.3").exists());
+    for bad in ["", "records.other.invalid", "ftp://records.other.invalid", "https://records.other.invalid/path"] {
+        let keys = dir.path().join("another.key");
+        let (store, also) = (Store::in_memory().unwrap(), [bad.to_string()]);
+        assert!(App::at(store, "https://records.invalid", &also, "https://id.invalid", keys).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn another_address_starts_without_the_network_too() {
+    let (network, dir) = (Identity::start(true), tempfile::tempdir().unwrap());
+    let start = |also: &[String]| {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        let keys = dir.path().join("records.key");
+        let app = App::at(Store::in_memory().unwrap(), "https://records.invalid", also, &network.url, keys).unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let running = std::thread::spawn(move || {
+            fod_records::serve(app, l, async {
+                let _ = stopped.await;
+            })
+        });
+        (at, stop, running)
+    };
+    let ask =
+        |at: &str, aud: &str| get_as(&format!("{at}/v1/matches/{}", "0".repeat(32)), &network.pass("Ann", aud, None)).0;
+    // As it ran before, with one address.
+    let (at, stop, running) = start(&[]);
+    assert_eq!(ask(&at, "https://records.invalid"), 404);
+    drop(stop);
+    running.join().unwrap().unwrap();
+    network.up.store(false, Ordering::SeqCst);
+    let (at, _stop, _running) = start(&[OTHER.into()]);
+    assert_eq!((ask(&at, "https://records.invalid"), ask(&at, OTHER)), (404, 404));
 }
 
 #[test]
