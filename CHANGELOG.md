@@ -1,13 +1,17 @@
 # Changelog
 
-## Next
+## 0.2.1
 
-- The game finds its leaderboards in Infinity's list, so their server can move without a new version.
-- A match that could not be reported is kept, also when the game is closed, and reported later; it may not count
-  when it arrives long after the other players'. The leaderboards' page says so when they cannot be found.
+- **Everybody in a room needs 0.2.1**: rooms of 0.2.0 and of 0.2.1 do not show each other.
+- The game finds its leaderboards by itself, so they can move without a new version.
+- While they cannot be found or reached, your ranked matches are kept on your computer, for 30 days at most, and sent
+  later, also when you close the game. A match that arrives late may not count.
+- The Leaderboards menu says so when they cannot be found.
+- Careers and leaderboards go on as they were, and 0.2.0 and 0.2.1 share them.
 - For whoever runs the records server: `--also-url` names another public address of it, such as the one it had before it
   moved. Players who come over either are in the same matches and on the same boards.
 
+Settings, setups and pictures stay as they are.
 ## 0.2.0
 
 - Online play is on the Infinity SDK now, with Infinity's official addresses. **Everybody in a room needs 0.2.0**: rooms
