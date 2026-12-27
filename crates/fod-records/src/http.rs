@@ -86,6 +86,18 @@ fn bare(url: &str) -> &str {
     url.trim().trim_end_matches('/')
 }
 
+/// Whether this can be an address of a server, as the SDK sees it: a mistake on the command line, and not a fault of the
+/// disk.
+fn address_ok(url: &str) -> bool {
+    let host = bare(url).split_once("://").filter(|(scheme, _)| matches!(*scheme, "https" | "http"));
+    host.is_some_and(|(_, h)| {
+        !h.is_empty()
+            && !h.starts_with(':')
+            && h.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.:[]".contains(&b))
+            && bare(url).len() <= 200
+    })
+}
+
 fn beside(file: &std::path::Path, more: &str) -> PathBuf {
     let mut name = file.as_os_str().to_owned();
     name.push(more);
@@ -102,22 +114,35 @@ impl App {
 
     /// With `also`, this server's other public addresses. Whichever a player comes over, they are the same player: matches
     /// and limits know the gamertag alone. Each address has a key file of its own beside `keys`, which only one of the
-    /// SDK's servers may have open.
+    /// SDK's servers may have open. That key says nothing to anybody, so it is made anew at each start, and an address
+    /// for which it cannot be made is left out.
     pub fn at(store: Store, url: &str, also: &[String], identity: &str, keys: PathBuf) -> Result<Arc<App>, String> {
+        if let Some(bad) = also.iter().find(|u| !address_ok(u)) {
+            return Err(format!("{bad:?} is not a server's address: https://host:port"));
+        }
+        // What was known of the network when this last ran, before the first address writes it again.
+        let known = std::fs::read(beside(&keys, ".network"));
         let mut networks = vec![App::network(url, identity, keys.clone())?];
-        let mut known = vec![bare(url)];
+        // From here on no other server is running with these files.
+        let mut seen = vec![bare(url)];
         for url in also {
-            if known.contains(&bare(url)) {
+            if seen.contains(&bare(url)) {
                 continue;
             }
-            known.push(bare(url));
-            let its = beside(&keys, &format!(".{}", known.len()));
-            // What the first knows of the network, for a start while that is down.
-            let (from, to) = (beside(&keys, ".network"), beside(&its, ".network"));
-            if from.is_file() && !to.exists() {
-                std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+            seen.push(bare(url));
+            let its = beside(&keys, &format!(".{}", seen.len()));
+            // What cannot be removed or written shows when it is opened, or is fetched again.
+            let _ = std::fs::remove_file(&its);
+            if let Ok(known) = &known {
+                let _ = std::fs::write(beside(&its, ".network"), known);
             }
-            networks.push(App::network(url, identity, its)?);
+            match App::network(url, identity, its) {
+                Ok(network) => {
+                    log::info!("passes for {} are taken too", bare(url));
+                    networks.push(network);
+                }
+                Err(e) => log::error!("passes for {} are REFUSED until the next start: {e}", bare(url)),
+            }
         }
         let (buckets, matches) = (Mutex::default(), Mutex::default());
         Ok(Arc::new(App { store: Mutex::new(store), networks, buckets, matches }))

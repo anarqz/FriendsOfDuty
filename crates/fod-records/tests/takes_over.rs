@@ -8,7 +8,8 @@ use common::{Identity, decided, get, get_as, post};
 use rusqlite::{Connection, OpenFlags, types::Value as Cell};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 /// Another address of the same server.
@@ -43,13 +44,19 @@ impl Place {
             c.args(["--also-url", u]);
         }
         c.arg("--db").arg(&self.db).args(["--url", &self.url, "--bind", &self.url["http://".len()..]]);
-        let child = c.args(["--identity", &self.network.url]).stderr(Stdio::null()).spawn().unwrap();
+        let log = std::fs::File::create(self.log()).unwrap();
+        let child = c.args(["--identity", &self.network.url]).stderr(log).spawn().unwrap();
         let (running, since) = (Program(child), Instant::now());
         while ureq::get(&format!("{}/v1/health", self.url)).call().is_err() {
             assert!(since.elapsed() < Duration::from_secs(20), "{} does not answer", program.display());
             std::thread::sleep(Duration::from_millis(50));
         }
         running
+    }
+
+    /// What the program that runs, or ran last, has to say.
+    fn log(&self) -> PathBuf {
+        self.db.with_extension("log")
     }
 
     /// Whether a pass for this address is taken.
@@ -188,4 +195,55 @@ fn other_addresses_come_from_the_command_line_or_else_the_variable() {
         assert!(place.takes(&place.url));
         assert_eq!([a, b, OTHER].map(|u| place.takes(u)), taken, "{also:?} {named:?}");
     }
+}
+
+#[test]
+fn what_is_wrong_with_another_address_stops_nobody() {
+    let this = std::env::var_os("FOD_RECORDS_NOW").map_or(env!("CARGO_BIN_EXE_fod-records").into(), PathBuf::from);
+    let dir = tempfile::tempdir().unwrap();
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let place =
+        Place { db: dir.path().join("records.db"), url: format!("http://{free}"), network: Identity::start(true) };
+    let file = |end: &str| dir.path().join(format!("records.key{end}"));
+    let start = || place.run_also(&this, &[OTHER], "");
+
+    let running = start();
+    assert!(place.takes(&place.url) && place.takes(OTHER));
+    drop(running);
+    // From here on the network is down: both addresses have only what is kept.
+    place.network.up.store(false, Ordering::SeqCst);
+    let first = || [file(""), file(".network")].map(|f| std::fs::read(f).unwrap());
+    let (kept, good) = (first(), std::fs::read(file(".2")).unwrap());
+    let half_known = &kept[1][..kept[1].len() / 2];
+    for (why, key, known) in [
+        ("a damaged key", &b"not a key"[..], &kept[1][..]),
+        ("a half-written key", &good[..good.len() / 2], &kept[1]),
+        ("an empty key", b"", &kept[1]),
+        ("damaged keys of the network", &good, b"nonsense"),
+        ("half-written keys of the network", &good, half_known),
+        ("old keys of the network", &good, br#"{"identity": "https://old.invalid", "keys": []}"#),
+    ] {
+        std::fs::write(file(".2"), key).unwrap();
+        std::fs::write(file(".2.network"), known).unwrap();
+        let running = start();
+        assert!(place.takes(&place.url) && place.takes(OTHER), "{why}");
+        drop(running);
+        assert_eq!(first(), kept, "{why}: the first address's files stay");
+        assert_eq!(std::fs::read(file(".2.network")).unwrap(), kept[1], "{why}");
+        assert_ne!(std::fs::read(file(".2")).unwrap(), key, "{why}: made anew");
+    }
+
+    // One that cannot be made: here a folder is in its place.
+    std::fs::remove_file(file(".2")).unwrap();
+    std::fs::create_dir(file(".2")).unwrap();
+    let running = start();
+    assert!(place.takes(&place.url) && !place.takes(OTHER));
+    drop(running);
+    let log = std::fs::read_to_string(place.log()).unwrap();
+    assert!(log.lines().any(|l| l.contains("ERROR") && l.contains(OTHER) && l.contains("REFUSED")), "{log}");
+    assert!(!log.contains("are taken too"), "{log}");
+    assert_eq!(first(), kept);
+    std::fs::remove_dir(file(".2")).unwrap();
+    let _running = start();
+    assert!(place.takes(OTHER), "again once it can be");
 }

@@ -86,9 +86,6 @@ fn main() {
     let app = App::at(store, &url, &also, &identity, db.with_extension("key")).unwrap_or_else(|e| fail(e));
     let bind = a.bind.unwrap_or(SocketAddr::from(([127, 0, 0, 1], 7310)));
     let l = std::net::TcpListener::bind(bind).unwrap_or_else(|e| fail(format!("{bind}: {e}")));
-    for other in &also {
-        log::info!("passes for {other} are taken too");
-    }
     log::info!("records of {url} in {}, on http://{bind}", db.display());
     if let Err(e) = fod_records::serve(app, l, stopped()) {
         fail(e);
