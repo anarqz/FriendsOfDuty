@@ -29,6 +29,15 @@ jobs:
           printf '%s\n' "$tag" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {
             echo "::error::$tag is not three numbers, which is all the launcher understands"; exit 1; }
 
+      - name: A release that is out is never changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft || true)" = false ]; then
+            echo "::error::$GITHUB_REF_NAME is published already"; exit 1
+          fi
+
   windows:
     needs: version
     runs-on: windows-2025
@@ -151,7 +160,7 @@ jobs:
           cp ../infinity.json .
           sha256sum ./* > SHA256SUMS
           cat SHA256SUMS
-      - name: Publish it
+      - name: Make it a draft, and make sure every file is in it
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -178,4 +187,20 @@ jobs:
             echo "\`fod-records-linux-x64\` is the leaderboard server, for whoever runs one (deploy/infinity): players"
             echo "do not need it."
           } > "$notes"
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file "$notes" out/*
+          # It is published by hand: launchers install a release as soon as it is out.
+          draft() { gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true; }
+          case "$(draft)" in
+          false) echo "::error::$TAG is published already"; exit 1 ;;
+          true) ;; # Left by an earlier run: it gets these files.
+          *) gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --notes-file "$notes" ;;
+          esac
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber out/*
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[] | "\(.name) \(.size)"' | LC_ALL=C sort > there
+          (cd out && stat -c '%n %s' ./* | sed 's|^\./||') | LC_ALL=C sort > here
+          diff here there || { echo "::error::the draft does not hold exactly these files"; exit 1; }
+          for name in infinity.json SHA256SUMS; do
+            grep -q "^$name " there || { echo "::error::$name is not in the draft"; exit 1; }
+          done
+          [ "$(draft)" = true ] || { echo "::error::$TAG is not a draft"; exit 1; }
+          echo "$TAG is a draft with $(wc -l < there) files: publish it by hand."
