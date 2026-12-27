@@ -223,7 +223,7 @@ impl Handle {
     }
 
     /// The keeper of the room we want into, at `at`, cannot be reached (`refused`: it would not have us): the join ends
-    /// now, instead of when we stop waiting.
+    /// now, instead of when we stop waiting. Or the room we are in, whose keeper is at `at`, is gone.
     pub fn unreachable(&self, at: SocketAddr, refused: bool) {
         if let Some(s) = self.0.upgrade() {
             lock(&s.answers).push(Answer::Unreachable(at, refused));
@@ -705,7 +705,14 @@ impl Shared {
                 }
                 Answer::Unreachable(at, refused) => {
                     let Role::Guest(g) = &s.role else { continue };
-                    let Some((request, _)) = g.asked.filter(|_| g.at == at) else { continue };
+                    if g.at != at {
+                        continue;
+                    }
+                    let Some((request, _)) = g.asked else {
+                        // We were in: the room is gone now, and not when the silence is noticed.
+                        self.cut(&mut s.role, &mut s.events, Cause::Lost);
+                        continue;
+                    };
                     s.role = Role::Alone;
                     s.events.push_back(Event::Refused(
                         request,

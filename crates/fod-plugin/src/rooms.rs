@@ -207,6 +207,7 @@ impl Network {
     }
 
     /// The keeper of the room the game wants into, at `at`, cannot be reached (`refused`: it would not have us).
+    /// Or the room the game is in, whose keeper is at `at`, is gone.
     pub fn unreachable(&self, at: Address, refused: bool) -> bool {
         // SAFETY: as above.
         unsafe { (self.0.unreachable)(at, refused.into()) != 0 }

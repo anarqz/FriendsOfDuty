@@ -1466,7 +1466,8 @@ pub struct Rooms {
     /// Answers `Provider::search`. Any thread.
     pub found: unsafe extern "C" fn(request: u32, rooms: *const FoundRoom, count: u32) -> i32,
     /// The keeper of the room the game wants into, at `at`, cannot be reached: the join ends now instead of when the
-    /// game stops waiting. `refused` is 1 if the keeper would not have this player. Any thread.
+    /// game stops waiting. `refused` is 1 if the keeper would not have this player. Or the room the game is in, whose
+    /// keeper is at `at`, is gone. Any thread.
     pub unreachable: unsafe extern "C" fn(at: Address, refused: i32) -> i32,
     /// Answers `Provider::search` with the one room the player chose, as when they took an invitation to it: the game
     /// is shown it whatever the search asked for. Any thread.

@@ -431,7 +431,8 @@ impl Online {
     fn go_local(&self, s: &mut State, words: &str) {
         self.outside.note(&format!("the game plays on the local network from here on: {words}"));
         self.outside.tell(words);
-        if let Some(i) = s.inside.as_ref().filter(|i| !i.joined) {
+        // The game hears that its way in, or the room it is in, is gone.
+        if let Some(i) = s.inside.as_ref().filter(|i| i.parting.is_none()) {
             self.outside.unreachable(made_up(i.number), true);
         }
         let chosen = s.chosen.take().map(|c| c.requests).unwrap_or_default();
@@ -676,7 +677,7 @@ impl Online {
                 self.outside.tell("Your room is on Infinity.");
             }
             Stage::None => {
-                if let Some(i) = s.inside.as_ref().filter(|i| i.parting.is_none() && !i.joined) {
+                if let Some(i) = s.inside.as_ref().filter(|i| i.parting.is_none()) {
                     self.outside.unreachable(made_up(i.number), refused(error));
                 }
                 s.left_behind();
@@ -730,6 +731,10 @@ impl Online {
 
     /// The game's first datagram to a room is its way in; the rest go to the host once it is.
     fn to_host(&self, s: &mut State, number: u32, data: &[u8]) {
+        // The account the game plays under is gone: another one does not go in its place.
+        if s.local {
+            return self.outside.unreachable(made_up(number), true);
+        }
         if let Some(i) = s.inside.as_mut().filter(|i| i.number == number) {
             i.spoke = Instant::now();
             i.parting.iter_mut().for_each(|p| p.spoke = Instant::now());

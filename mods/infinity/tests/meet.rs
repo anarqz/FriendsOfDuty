@@ -170,13 +170,33 @@ fn the_account_goes_while_they_play() {
     let (room, _) = keep(&mut ann);
     bob.finds(1);
     enter(&mut bob, 2, room);
-    // Out: the game says so, and plays on the local network from then on.
+    let mut cid = Player::new(&network, "Cid");
+    cid.finds(1);
+    enter(&mut cid, 2, room);
+    // Out: the game says so at once, and plays on the local network from then on.
     bob.online.sign_out();
     bob.told("restart the game to play online");
+    let since = Instant::now();
+    bob.hears("the end of the room", |e| matches!(e, Event::Closed(_)).then_some(()));
+    assert!(since.elapsed() < Duration::from_secs(1), "not when the silence is noticed");
     assert!(!bob.online.search(9), "the local network is searched");
     assert!(bob.online.friends().is_none());
     assert!(bob.world.told("signed out"), "why, too");
-    ann.hears("Bob's way out", |e| matches!(e, Event::Left(..)).then_some(()));
+    let left = |name: &'static str| move |e: &Event| matches!(e, Event::Left(m, _) if m.name == name).then_some(());
+    ann.hears("Bob's way out", left("Bob"));
+    // Somebody else on a guest's computer: the room is over for Cid's game, and what it still says does not take Zoe there.
+    network.sign_in("Cid", "Zoe");
+    let words = "You are Zoe now. Restart the game to play online.";
+    cid.told(words);
+    let since = Instant::now();
+    cid.net.send(1, b"still here?");
+    cid.hears("the end of the room", |e| matches!(e, Event::Closed(_)).then_some(()));
+    assert!(since.elapsed() < Duration::from_secs(1), "not when the silence is noticed");
+    ann.hears("Cid's way out", left("Cid"));
+    assert_eq!(refused(&mut cid, 3, room), Refusal::NotAllowed);
+    assert!(cid.online.room_code().is_none());
+    assert_eq!(cid.world.last_told(), words, "nothing takes its place");
+    ann.net.receive();
     // Somebody else on Ann's computer: she does not play on as them.
     network.sign_in("Ann", "Zed");
     ann.told("You are Zed now. Restart the game to play online.");

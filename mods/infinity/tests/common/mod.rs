@@ -235,6 +235,11 @@ impl World {
         lock(&self.told).iter().any(|t| t.contains(word))
     }
 
+    /// The word that the menus show now.
+    pub fn last_told(&self) -> String {
+        lock(&self.told).last().cloned().unwrap_or_default()
+    }
+
     pub fn noted(&self, word: &str) -> bool {
         lock(&self.notes).iter().any(|t| t.contains(word))
     }

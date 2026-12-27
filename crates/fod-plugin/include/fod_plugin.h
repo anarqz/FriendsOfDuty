@@ -1722,7 +1722,8 @@ typedef struct FodRooms {
     int32_t (*found)(uint32_t request, const struct FodFoundRoom *rooms, uint32_t count);
     /**
      * The keeper of the room the game wants into, at `at`, cannot be reached: the join ends now instead of when the
-     * game stops waiting. `refused` is 1 if the keeper would not have this player. Any thread.
+     * game stops waiting. `refused` is 1 if the keeper would not have this player. Or the room the game is in, whose
+     * keeper is at `at`, is gone. Any thread.
      */
     int32_t (*unreachable)(struct FodAddress at, int32_t refused);
     /**
